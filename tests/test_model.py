@@ -1,8 +1,11 @@
 from dataclasses import replace
 
 import numpy as np
+import pandas as pd
 import pytest
+from sklearn.ensemble import HistGradientBoostingRegressor
 
+import wastewater.model as model_module
 from wastewater.model import (
     CANDIDATES,
     HORIZONS,
@@ -10,11 +13,15 @@ from wastewater.model import (
     QUANTILES,
     Dataset,
     Forecaster,
+    _choose,
+    _coverage,
+    _test_rows,
     _train_mask,
     apply_calibration,
     apply_fallback,
     compare,
     evaluate,
+    recency_weights,
     site_sample,
 )
 from wastewater.preprocess import prepare
@@ -160,3 +167,238 @@ def test_back_test_reports_fairer_comparisons(dataset):
         assert 0 <= m["share_starting_very_low"] <= 1
         assert m["relative_wis"] is None or m["relative_wis"] > 0
         assert np.isfinite(m["bias_log"])
+
+
+# ---------- recency weighting ----------
+def test_recency_weights_halve_every_half_life():
+    ref = pd.Timestamp("2026-06-07")
+    dates = pd.Series(pd.to_datetime(["2026-06-07", "2025-12-07", "2025-06-08", "2026-05-31"]))
+    w = recency_weights(dates, ref, 26)
+    np.testing.assert_allclose(w, [1.0, 0.5, 0.25, 0.5 ** (1 / 26)])
+
+
+def test_no_virus_weights_recent_weeks():
+    """Recency weighting was tested and not shipped (see the note above MODEL_SPECS): every virus
+    keeps exactly the design it had, and only a custom spec, as in the tests below, uses it."""
+    tuned = {"max_iter": 200, "learning_rate": 0.05}
+    assert MODEL_SPECS == {
+        "covid": replace(CANDIDATES["trend+level, all viruses"], **tuned),
+        "flu": replace(CANDIDATES["trend+season+level"], **tuned),
+        "rsv": replace(CANDIDATES["trend+level"], **tuned),
+    }
+    assert all(spec.half_life_weeks is None for spec in MODEL_SPECS.values())
+    assert all(spec.half_life_weeks is None for spec in CANDIDATES.values())
+
+
+@pytest.fixture
+def fit_calls(monkeypatch):
+    """Every call to a boosting model's fit: the training rows' index and the keyword arguments."""
+    calls = []
+    original = HistGradientBoostingRegressor.fit
+
+    def recording_fit(self, X, y, **kwargs):
+        calls.append({"index": X.index, "kwargs": kwargs})
+        return original(self, X, y, **kwargs)
+
+    monkeypatch.setattr(HistGradientBoostingRegressor, "fit", recording_fit)
+    return calls
+
+
+# Weighted fits spend about a second each finding weighted bin edges, even on tiny data,
+# so these tests fit the median only.
+def test_without_a_half_life_fitting_is_unweighted(dataset, fit_calls):
+    Forecaster("covid", replace(FAST, max_iter=2)).fit(dataset)
+    assert len(fit_calls) == len(HORIZONS) * len(QUANTILES)
+    assert all(call["kwargs"] == {} for call in fit_calls)  # the same call as before weighting existed
+
+
+def test_weights_decay_from_the_training_cut_off(dataset, fit_calls):
+    df = dataset.frame
+    cutoff = df["date"].max() - pd.Timedelta(weeks=30)
+    Forecaster("covid", replace(FAST, max_iter=2, half_life_weeks=26), quantiles=(0.5,)).fit(dataset, until=cutoff)
+    assert len(fit_calls) == len(HORIZONS)
+    for h, call in zip(HORIZONS, fit_calls):
+        dates = df.loc[call["index"], "date"]
+        weight = call["kwargs"]["sample_weight"]
+        np.testing.assert_allclose(weight, 0.5 ** ((cutoff - dates).dt.days.to_numpy() / 7 / 26))
+        # The newest row's target is the cut-off week itself, so it is h weeks old; nothing is normalised.
+        assert weight.max() == pytest.approx(0.5 ** (h / 26))
+        assert weight.min() < 0.5
+
+
+def test_weights_count_from_the_newest_week_without_a_cut_off(dataset, fit_calls):
+    df = dataset.frame
+    Forecaster("covid", replace(FAST, max_iter=2, half_life_weeks=10), quantiles=(0.5,)).fit(dataset)
+    newest = df["date"].max()
+    assert len(fit_calls) == len(HORIZONS)
+    for call in fit_calls:
+        dates = df.loc[call["index"], "date"]
+        np.testing.assert_allclose(call["kwargs"]["sample_weight"], 0.5 ** ((newest - dates).dt.days.to_numpy() / 7 / 10))
+
+
+def test_recency_weighting_changes_the_forecast(dataset):
+    rows = dataset.frame[dataset.usable()].tail(20)
+    median = {"quantiles": (0.5,)}
+    plain = Forecaster("covid", replace(FAST, max_iter=30), **median).fit(dataset).predict_raw(rows)
+    again = Forecaster("covid", replace(FAST, max_iter=30), **median).fit(dataset).predict_raw(rows)
+    weighted = Forecaster("covid", replace(FAST, max_iter=30, half_life_weeks=26), **median).fit(dataset).predict_raw(rows)
+    np.testing.assert_array_equal(plain, again)  # unweighted fits are reproducible to the bit
+    assert weighted.shape == plain.shape and np.isfinite(weighted).all()
+    assert not np.array_equal(weighted, plain)
+
+
+# ---------- the back-test table is scored with choices made a year earlier ----------
+SMALL = replace(FAST, max_iter=30)
+
+
+@pytest.fixture(scope="module")
+def evaluated(dataset):
+    return evaluate(dataset, "covid", SMALL, holdout_weeks=40)
+
+
+def test_back_test_table_is_scored_with_choices_from_the_year_before(dataset, evaluated):
+    metrics, _ = evaluated
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    start = cutoff - pd.Timedelta(weeks=40)
+    chosen = metrics["out_of_sample_choices"]
+    assert chosen["chosen_on"] == [start.date().isoformat(), cutoff.date().isoformat()]
+
+    # The same choices, made by hand: a model trained up to the start of the year before the
+    # hold-out, scored on that year only, then production's rule.
+    earlier = Forecaster("covid", SMALL).fit(dataset, until=start)
+    assert chosen["train_rows"] == earlier.n_train_rows
+    for i, h in enumerate(HORIZONS):
+        rows = _test_rows(dataset, "covid", start, cutoff, h)
+        assert (rows["date"] + pd.Timedelta(weeks=h) <= cutoff).all()  # nothing from the hold-out
+        skills, k50, k90 = _choose(earlier.predict_raw(rows)[:, i, :], rows[f"target_h{h}"].to_numpy(),
+                                   rows["country"].to_numpy())
+        assert chosen["calibration"][str(h)] == [k50, k90]
+        assert sorted(c for c, hs in chosen["fallback"].items() if h in hs) == sorted(
+            c for c, skill in skills.items() if skill <= 0)
+
+    for m in metrics["by_horizon"]:
+        assert m["out_of_sample"] is True
+        assert start.date().isoformat() in m["scored_with"] and cutoff.date().isoformat() in m["scored_with"]
+        assert 0 <= m["coverage_50"] <= 1 and 0 <= m["coverage_90"] <= 1
+
+
+def test_back_test_coverage_uses_the_earlier_range_widths(dataset, evaluated):
+    metrics, _ = evaluated
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    model = Forecaster("covid", SMALL).fit(dataset, until=cutoff)
+    chosen = metrics["out_of_sample_choices"]
+    lo90, lo50, _, hi50, hi90 = range(len(QUANTILES))
+    for i, m in enumerate(metrics["by_horizon"]):
+        h = m["horizon_weeks"]
+        test = _test_rows(dataset, "covid", cutoff, None, h)
+        raw = model.predict_raw(test)[:, i, :]
+        fallback = [c for c, hs in chosen["fallback"].items() if h in hs]
+        pred = model_module._with_fallback(raw, test["country"].to_numpy(), fallback)
+        k50, k90 = chosen["calibration"][str(h)]
+        actual = test[f"target_h{h}"].to_numpy()
+        assert m["coverage_50"] == round(_coverage(pred, actual, lo50, hi50, k50), 3)
+        assert m["coverage_90"] == round(_coverage(pred, actual, lo90, hi90, k90), 3)
+
+
+def test_back_test_table_applies_the_fallback_chosen_the_year_before(dataset, monkeypatch):
+    """The fixture's year before never picks "no change", so force it for one country at every
+    horizon: the table must be scored with that choice, not the hold-out's own and not none."""
+    real = model_module._choices_before
+
+    def forced(*args, **kwargs):
+        earlier = real(*args, **kwargs)
+        assert earlier is not None
+        for chosen in earlier["by_horizon"].values():
+            chosen["fallback"] = ["north"]
+        return earlier
+
+    monkeypatch.setattr(model_module, "_choices_before", forced)
+    metrics, settings = evaluate(dataset, "covid", SMALL, holdout_weeks=40)
+    assert metrics["out_of_sample_choices"]["fallback"] == {"north": list(HORIZONS)}
+
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    model = Forecaster("covid", SMALL).fit(dataset, until=cutoff)
+    mid = model_module.MID
+    for m in metrics["by_horizon"]:
+        h = m["horizon_weeks"]
+        assert m["out_of_sample"] is True
+        test = _test_rows(dataset, "covid", cutoff, None, h)
+        raw = model.predict_raw(test)[:, HORIZONS.index(h), :]
+        countries, actual = test["country"].to_numpy(), test[f"target_h{h}"].to_numpy()
+        own = [c for c, hs in settings.fallback.items() if h in hs]
+        final = {
+            name: model_module._skill(np.abs(actual - model_module._with_fallback(raw, countries, fallback)[:, mid]),
+                                      np.abs(actual))
+            for name, fallback in (("year before", ["north"]), ("hold-out's own", own))
+        }
+        assert final["year before"] != final["hold-out's own"]  # else this horizon can't tell them apart
+        assert m["skill_vs_no_change_final"] == final["year before"]
+
+
+def test_live_choices_do_not_depend_on_the_back_test_table(dataset, evaluated, monkeypatch):
+    """Fallback, calibration and by_country are still chosen on the hold-out, as before."""
+    metrics, settings = evaluated
+    monkeypatch.setattr(model_module, "_choices_before", lambda *a, **k: None)
+    alone, alone_settings = evaluate(dataset, "covid", SMALL, holdout_weeks=40)
+    assert settings.fallback == alone_settings.fallback
+    assert settings.calibration == alone_settings.calibration
+    assert metrics["fallback"] == alone["fallback"]
+    assert metrics["by_country"] == alone["by_country"]
+    for m, m_alone in zip(metrics["by_horizon"], alone["by_horizon"]):
+        h = m["horizon_weeks"]
+        assert [m["calibration_50"], m["calibration_90"]] == list(settings.calibration[h])
+        assert m["skill_vs_no_change"] == m_alone["skill_vs_no_change"]  # the raw model is the same
+        assert m_alone["out_of_sample"] is False and "this hold-out" in m_alone["scored_with"]
+
+    # And the live choices are production's rule applied to the hold-out itself.
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    model = Forecaster("covid", SMALL).fit(dataset, until=cutoff)
+    for i, h in enumerate(HORIZONS):
+        test = _test_rows(dataset, "covid", cutoff, None, h)
+        skills, k50, k90 = _choose(model.predict_raw(test)[:, i, :], test[f"target_h{h}"].to_numpy(),
+                                   test["country"].to_numpy())
+        assert settings.calibration[h] == (k50, k90)
+        assert sorted(c for c, hs in settings.fallback.items() if h in hs) == sorted(
+            c for c, skill in skills.items() if skill <= 0)
+
+
+def test_evaluate_trains_nothing_past_each_models_cut_off(dataset, monkeypatch):
+    seen = []
+    original = Forecaster.fit
+
+    def recording_fit(self, ds, until=None):
+        seen.append(until)
+        return original(self, ds, until=until)
+
+    monkeypatch.setattr(Forecaster, "fit", recording_fit)
+    evaluate(dataset, "covid", replace(FAST, max_iter=5), holdout_weeks=40)
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    assert seen == [cutoff, cutoff - pd.Timedelta(weeks=40)]
+
+
+def test_a_failed_earlier_choice_leaves_the_live_settings_alone(dataset, evaluated, monkeypatch, caplog):
+    """The year-before fit only feeds the back-test table, so its failing mustn't cost the live forecasts."""
+    _, settings = evaluated
+
+    def boom(*args, **kwargs):
+        raise ValueError("no luck")
+
+    monkeypatch.setattr(model_module, "_choices_before", boom)
+    metrics, failed = evaluate(dataset, "covid", SMALL, holdout_weeks=40)
+    assert failed.fallback == settings.fallback and failed.calibration == settings.calibration
+    assert metrics["out_of_sample_choices"] is None
+    for m in metrics["by_horizon"]:
+        assert m["out_of_sample"] is False
+        assert m["scored_with"] == "no-change fallback and range widths chosen on this hold-out (the earlier choice failed)"
+        assert [m["calibration_50"], m["calibration_90"]] == list(settings.calibration[m["horizon_weeks"]])
+    assert "couldn't choose the back-test table's settings" in caplog.text
+
+
+def test_without_an_earlier_year_the_table_says_it_is_in_sample(dataset):
+    # 80 weeks held out leaves no training data before the year preceding them.
+    metrics, settings = evaluate(dataset, "covid", replace(FAST, max_iter=5), holdout_weeks=80)
+    assert metrics["out_of_sample_choices"] is None
+    for m in metrics["by_horizon"]:
+        assert m["out_of_sample"] is False
+        assert m["scored_with"].endswith("(too little earlier data)")
+        assert [m["calibration_50"], m["calibration_90"]] == list(settings.calibration[m["horizon_weeks"]])

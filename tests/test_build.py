@@ -66,6 +66,11 @@ def test_index(built):
     for model in index["models"].values():
         assert len(model["by_horizon"]) == len(HORIZONS)
         assert model["design"] and model["features"]
+        # The back-test table is scored with settings chosen on the year before the hold-out.
+        assert model["out_of_sample_choices"]["chosen_on"][1] == model["holdout_start"]
+        for m in model["by_horizon"]:
+            assert m["out_of_sample"] is True and m["scored_with"]
+            assert 0 <= m["coverage_50"] <= 1 and 0 <= m["coverage_90"] <= 1
     assert index["default_country"] == "alpha"  # scotland isn't in this build
     alpha, beta = index["countries"]
     assert set(alpha["viruses"]) == {"covid", "flu"} and set(beta["viruses"]) == {"covid"}
@@ -263,6 +268,29 @@ def test_one_broken_virus_file_leaves_the_other_viruses(tmp_path):
     split = next(c for c in index["countries"] if c["id"] == "split")
     assert set(split["viruses"]) == {"covid"}
     assert index["errors"] == [{"country": "split", "virus": "flu", "error": "couldn't load the data (KeyError)"}]
+
+
+def test_a_failing_back_test_table_never_costs_the_live_forecasts(tmp_path, monkeypatch):
+    """The year-before fit only scores the back-test table, so the virus is still published if it fails."""
+    import wastewater.model
+
+    sources = [make_source("alpha", "N")]
+    plain = build(out_dir=tmp_path / "plain", sources=sources, holdout_weeks=30, max_iter=15)
+
+    def boom(*args, **kwargs):
+        raise ValueError("no luck")
+
+    monkeypatch.setattr(wastewater.model, "_choices_before", boom)
+    index = build(out_dir=tmp_path / "failed", sources=sources, holdout_weeks=30, max_iter=15)
+    assert index["errors"] == [] and "covid" in index["models"]
+    covid, before = index["models"]["covid"], plain["models"]["covid"]
+    assert covid["fallback"] == before["fallback"] and covid["by_country"] == before["by_country"]
+    assert covid["out_of_sample_choices"] is None
+    for m, m_before in zip(covid["by_horizon"], before["by_horizon"]):
+        assert m["out_of_sample"] is False
+        assert (m["calibration_50"], m["calibration_90"]) == (m_before["calibration_50"], m_before["calibration_90"])
+    forecasts = {name: json.loads((tmp_path / name / "alpha-covid.json").read_text())["regions"] for name in ("plain", "failed")}
+    assert forecasts["failed"] == forecasts["plain"]
 
 
 def test_scotland_falls_back_per_virus_when_download_links_change(tmp_path, monkeypatch):

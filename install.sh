@@ -279,7 +279,7 @@ setup_venv() {
 
 build_data() {
   [ "$SKIP_BUILD" = 1 ] && { info "skipping the data build (--no-build)"; return; }
-  step "Downloading wastewater data and training the forecasts (5-10 minutes)"
+  step "Downloading wastewater data and training the forecasts (10-15 minutes)"
   # Each published forecast is saved to $RECORD_DIR, then the saved ones are scored.
   local args=(-m wastewater build --archive "$RECORD_DIR")
   [ -n "$COUNTRIES" ] && args+=(--countries "$COUNTRIES")

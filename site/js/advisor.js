@@ -1,11 +1,16 @@
 // Go / avoid advice. Pure functions, no DOM, so they can be unit tested.
 //
 // Risk score = level + activity exposure (+ vulnerability)
-//   level:     expected level band, 0.5 (very low) .. 4.5 (very high),
-//              averaged over the forecast's probabilities so uncertainty counts
+//   level:     the forecast's middle level, 0.5 (very low) .. 4.5 (very high):
+//              the level it's as likely to come in above as below (its median)
 //   exposure:  how much shared indoor air the activity involves
 //   vulnerable: +1.25 if you, or someone you'll be around, is at higher risk
 // Score thresholds: < 3 go, < 4.5 precautions, < 6 postpone, otherwise avoid.
+//
+// The middle level replaced the probability-weighted average level after a
+// two-year back-test: at 2-3 weeks ahead its verdicts matched the ones the real
+// level would have given more often, and were too relaxed less often, for every
+// virus in both years. The average was no better than repeating the latest level.
 
 import { addDays, toISO, weekEnding } from "./dates.js";
 
@@ -42,13 +47,51 @@ export function expectedLevel(probs) {
   return probs.reduce((sum, p, i) => sum + p * (i + 0.5), 0);
 }
 
+/**
+ * The level band (0.5-4.5) where the chance of that level or lower first
+ * reaches `at`: the median for 0.5. A plain running total with no rounding
+ * allowance, so probabilities that sum to a little under 1 still give the top
+ * level when nothing lower reaches `at`.
+ */
+export function quantileLevel(probs, at) {
+  let cum = 0;
+  for (let i = 0; i < probs.length; i++) {
+    cum += probs[i];
+    if (cum >= at) return i + 0.5;
+  }
+  return probs.length - 1 + 0.5;
+}
+
+/** Which quantile of the forecast the advice goes on: its middle. */
+export const ADVICE_QUANTILE = 0.5;
+
+/** The level band (0.5-4.5) the advice goes on. */
+export function adviceLevel(probs) {
+  return quantileLevel(probs, ADVICE_QUANTILE);
+}
+
+/** The level id the advice goes on, e.g. "moderate". */
+export function adviceLevelId(probs) {
+  return LEVEL_IDS[Math.min(LEVEL_IDS.length - 1, Math.floor(adviceLevel(probs)))];
+}
+
+/**
+ * One number that orders weeks (or areas) the way the advice sees them: by
+ * the advice level, then by the expected level to break ties. The advice level
+ * moves in whole steps and the expected level / 10 stays under 0.5, so the
+ * second never outweighs the first.
+ */
+export function outlookRank(probs) {
+  return adviceLevel(probs) + expectedLevel(probs) / 10;
+}
+
 export function oneHot(levelId) {
   return LEVEL_IDS.map((id) => (id === levelId ? 1 : 0));
 }
 
 export function riskScore(probs, activity, vulnerable) {
   const bonus = vulnerable || activity.protectsOthers ? VULNERABLE_BONUS : 0;
-  return expectedLevel(probs) + activity.exposure + bonus;
+  return adviceLevel(probs) + activity.exposure + bonus;
 }
 
 export function verdictForScore(score) {
@@ -169,12 +212,12 @@ export function advise({ weeks, weekIndex, activity, vulnerable }) {
   };
 }
 
-/** Index of the plannable week with the lowest expected level. */
+/** Index of the plannable week that looks lowest to the advice (see outlookRank); the first if tied. */
 export function lowestWeek(weeks) {
   let best = -1;
   weeks.forEach((w, i) => {
     if (!w.available) return;
-    if (best < 0 || expectedLevel(w.probs) < expectedLevel(weeks[best].probs) - 1e-9) best = i;
+    if (best < 0 || outlookRank(w.probs) < outlookRank(weeks[best].probs) - 1e-9) best = i;
   });
   return best;
 }

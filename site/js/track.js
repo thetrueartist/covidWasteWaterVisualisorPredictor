@@ -36,6 +36,11 @@ export const REASONS = {
 const WAITING = "not settled yet";
 // Why the workflow couldn't update the track record (it writes "available": false).
 const UNAVAILABLE = ["fetch", "score"];
+// When a virus's forecast model last changed, e.g. { covid: "2027-01-31" }. The
+// record counts forecasts from before and after together, so the page says so;
+// each saved file records the commit that made it. None has changed since
+// recording started. (The record scores forecasts, not the go/avoid advice.)
+export const MODEL_CHANGES = {};
 
 const own = (obj, key) => (obj && typeof obj === "object" && Object.hasOwn(obj, key) ? obj[key] : undefined);
 const finite = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
@@ -264,5 +269,15 @@ export function introText(record, virus, label) {
     `${Label} forecasts are saved on the day they're published and checked once the week after their target week has been reported. ` +
     "If saving fails on a day, that day is missing from the record. " +
     `${started} ${checked.toLocaleString("en")} checked so far, ${waiting(record, virus).toLocaleString("en")} waiting for their week to be reported.`
+  );
+}
+
+/** A note that the record mixes forecasts from before and after a model change, or null. */
+export function modelChangeNote(record, virus, label, changes = MODEL_CHANGES) {
+  const changed = own(changes, virus);
+  if (!changed || record?.state !== "ok" || !record.since || record.since >= changed) return null;
+  return (
+    `The ${label} forecast model was changed on ${formatDate(changed, true)}. ` +
+    "Forecasts from before and after are counted together here. Each saved forecast records the version of the code that made it."
   );
 }

@@ -68,6 +68,32 @@ with that comparison before and after. A change that helps one held-out year
 but hurts the other isn't an improvement. The README lists ideas that were
 dropped for exactly that reason.
 
+`ModelSpec.half_life_weeks` can weight training weeks by age: each row
+counts half as much for every half-life it is older than the model's
+training cut-off. No virus uses it. It was tested and not shipped (see
+"Tested and not shipped" in the README), so every entry in `MODEL_SPECS`
+stays unweighted until a new back-test, with its pass mark fixed in advance,
+says otherwise. Weighted fits are about three times slower, so a weighted
+model would need the build time checked too: the daily build's
+`timeout-minutes` in `.github/workflows/pages.yml` and the refresh time
+limits in `install.sh` should stay at least twice a normal run.
+
+`evaluate` chooses the live fallback and range widths on the held-out year,
+so the back-test table it publishes isn't scored with them. It fits a second
+model up to two years before the newest data, makes the same choices on the
+year before the hold-out, and scores the hold-out with those (`out_of_sample`
+and `scored_with` in each row of `index.json`). Keep it that way: nothing
+chosen on the hold-out may be used to score it.
+
+The go/avoid verdicts go on the median level of each week's forecast
+(`adviceLevel` and `ADVICE_QUANTILE` in `site/js/advisor.js`). "Lowest ahead",
+the general advice and the areas table's "Next week" sort use the same level,
+so they agree with the verdicts. A different rule needs the same kind of
+evidence as a model change: a back-test of how often its verdicts match the
+ones the real level would have given, and how often they are too relaxed or
+too cautious. Every saved forecast records a hash of `advisor.js`, so a
+change shows in the archive.
+
 ## The forecast archive and live track record
 
 `build --archive DIR` saves what the site published to `DIR/v2/<virus>/<country>/`
@@ -89,6 +115,9 @@ Saved files are permanent and public, so:
   runs the script on a real build's output, so change both together.
 - Decide how a new metric will be reported before results come in, and keep
   headline claims to the per-virus rows that have 26 or more weeks checked.
+- If a change alters any virus's forecasts, add its date to `MODEL_CHANGES`
+  in `site/js/track.js`. The record counts forecasts from before and after
+  together, and the note under that virus's record says so.
 
 ## Style
 

@@ -22,7 +22,14 @@ Honesty checks, in ``evaluate``:
   hold-out, forecasts for that country fall back to "no change" (keeping the
   model's uncertainty band);
 * the hold-out also widens or narrows the 50% and 90% ranges so that they
-  cover about 50% and 90% of outcomes.
+  cover about 50% and 90% of outcomes;
+* the back-test table itself doesn't use those choices, which were made on
+  the very weeks it scores: it makes them again on the year before the
+  hold-out, with a model trained only on what came before that year, as
+  they would have been made at the time.
+
+``ModelSpec.half_life_weeks`` can give recent weeks more weight. No virus
+uses it: see the note above ``MODEL_SPECS``.
 """
 
 from __future__ import annotations
@@ -70,6 +77,9 @@ class ModelSpec:
     max_iter: int = 100
     learning_rate: float = 0.1
     min_samples_leaf: int = 80
+    # Weight training rows by age: a row this many weeks older than the
+    # training cut-off counts half as much. None: every row counts the same.
+    half_life_weeks: float | None = None
 
     def columns(self) -> list[str]:
         return [*self.features, "virus_code"] if self.pool_viruses else list(self.features)
@@ -101,6 +111,19 @@ CANDIDATES = {
 #   RSV    trend +15.6%  ->  trend+level +23.1% (season helped one year, hurt the other)
 # Then 200 rounds at learning rate 0.05 were equal or slightly better than
 # 100 at 0.1 for all three, in both years.
+#
+# Recency weighting (``half_life_weeks`` 26) was tested and not shipped. In a
+# two-year rolling back-test with rules fixed in advance, its weighted interval
+# score against the unweighted model was COVID 0.984 and 0.970, RSV 0.985 and
+# 0.994, and it didn't help flu enough to keep. It was then checked on autumn
+# 2026 (issue weeks 23 Aug-22 Nov), simulating the daily build, with a pass mark
+# fixed in advance (score ratio at most 1.02). RSV failed: 1.028, worse at every
+# horizon. COVID passed (0.993) only because Germany fell back to "no change"
+# less often. Where the model itself forecast (93% of forecasts) it was about 5%
+# worse (1.054); over all forecasts it was 1-6% worse at 1-4 weeks. It pushed
+# forecasts lower during a rise when they already ran low, and weighted fits
+# were about three times slower. So no virus uses it. Re-test it once the live
+# track record has more weeks.
 _TUNED = {"max_iter": 200, "learning_rate": 0.05}
 MODEL_SPECS = {
     "covid": replace(CANDIDATES["trend+level, all viruses"], **_TUNED),
@@ -219,6 +242,11 @@ def _train_mask(ds: Dataset, pathogen: str, spec: ModelSpec, until: pd.Timestamp
     return mask
 
 
+def recency_weights(dates: pd.Series, ref: pd.Timestamp, half_life_weeks: float) -> np.ndarray:
+    """Training weight of each row: 1 at ``ref``, halving every ``half_life_weeks`` before it."""
+    return (0.5 ** ((ref - dates).dt.days / 7 / half_life_weeks)).to_numpy()
+
+
 @dataclass
 class Forecaster:
     pathogen: str = "covid"
@@ -235,9 +263,15 @@ class Forecaster:
     trained_through: pd.Timestamp | None = None
 
     def fit(self, ds: Dataset, until: pd.Timestamp | None = None) -> "Forecaster":
-        """Train on rows whose target was observed on or before ``until``."""
+        """Train on rows whose target was observed on or before ``until``.
+
+        With a half-life in the spec, rows are weighted by their age at
+        ``until`` (or at the newest week in the data, without one).
+        """
         df = ds.frame
         cols = self.spec.columns()
+        half_life = self.spec.half_life_weeks
+        ref = until if until is not None else df["date"].max()
         self.trained_through = None
         for h in HORIZONS:
             mask = _train_mask(ds, self.pathogen, self.spec, until, h)
@@ -248,8 +282,13 @@ class Forecaster:
                 if self.trained_through is None or last_target > self.trained_through:
                     self.trained_through = last_target
             log.info("%s: fitting %d-week horizon on %d rows", self.pathogen, h, len(X))
-            for q in self.quantiles:
-                self.models[(h, q)] = _new_model(self.spec, q, self.seed).fit(X, y)
+            if half_life is None:
+                for q in self.quantiles:
+                    self.models[(h, q)] = _new_model(self.spec, q, self.seed).fit(X, y)
+            else:
+                weight = recency_weights(df.loc[mask, "date"], ref, half_life)
+                for q in self.quantiles:
+                    self.models[(h, q)] = _new_model(self.spec, q, self.seed).fit(X, y, sample_weight=weight)
         return self
 
     def predict_raw(self, X: pd.DataFrame) -> np.ndarray:
@@ -356,6 +395,55 @@ def _test_rows(ds: Dataset, pathogen: str, start: pd.Timestamp, end: pd.Timestam
     return df[mask]
 
 
+def _choose(raw: np.ndarray, actual: np.ndarray, countries: np.ndarray) -> tuple[dict, float, float]:
+    """Production's rule for one horizon: where to use "no change", and how wide the ranges are.
+
+    A country uses "no change" where the model's median didn't beat it. The
+    50% and 90% ranges are then scaled until they cover at least 50% and 90%
+    of ``actual``. Returns each country's skill (no change where it is 0 or
+    less) and the two scale factors.
+    """
+    err_model, err_none = np.abs(actual - raw[:, MID]), np.abs(actual)
+    skills = {}
+    for country in np.unique(countries):
+        rows = countries == country
+        skills[country] = _skill(err_model[rows], err_none[rows])
+    pred = _with_fallback(raw, countries, [c for c, skill in skills.items() if skill <= 0])
+    lo90, lo50, _, hi50, hi90 = range(len(QUANTILES))
+    return skills, _fit_scale(pred, actual, lo50, hi50, 0.5), _fit_scale(pred, actual, lo90, hi90, 0.9)
+
+
+def _with_fallback(raw: np.ndarray, countries: np.ndarray, fallback: list) -> np.ndarray:
+    """One horizon's quantiles, re-centred on "no change" for the countries listed."""
+    pred = raw.copy()
+    fell_back = np.isin(countries, list(fallback))
+    pred[fell_back] -= pred[fell_back, MID : MID + 1]
+    return pred
+
+
+def _choices_before(ds: Dataset, pathogen: str, spec: ModelSpec, cutoff: pd.Timestamp, weeks: int) -> dict | None:
+    """The fallback and range widths as production would have chosen them ``weeks`` before ``cutoff``.
+
+    A model trained only on data up to ``weeks`` before ``cutoff`` is scored
+    on the weeks between then and ``cutoff`` (targets observed by ``cutoff``),
+    and ``_choose`` picks the settings there. None if there isn't enough
+    earlier data to train on.
+    """
+    start = cutoff - pd.Timedelta(weeks=weeks)
+    if not all(_train_mask(ds, pathogen, spec, start, h).any() for h in HORIZONS):
+        return None
+    model = Forecaster(pathogen, spec).fit(ds, until=start)
+    by_horizon = {}
+    for i, h in enumerate(HORIZONS):
+        rows = _test_rows(ds, pathogen, start, cutoff, h)
+        if rows.empty:
+            continue
+        countries = rows["country"].to_numpy()
+        skills, k50, k90 = _choose(model.predict_raw(rows)[:, i, :], rows[f"target_h{h}"].to_numpy(), countries)
+        by_horizon[h] = {"fallback": sorted(c for c, skill in skills.items() if skill <= 0), "k50": k50, "k90": k90}
+    return {"start": start, "train_rows": model.n_train_rows, "by_horizon": by_horizon}
+
+
 def evaluate(
     ds: Dataset,
     pathogen: str = "covid",
@@ -367,43 +455,65 @@ def evaluate(
     Returns the metrics and an *unfitted* Forecaster carrying the fallback and
     calibration settings learned from the hold-out, ready to be fitted on all
     data. Headline skill scores are for the raw model, before any fallback.
+
+    Those live settings are chosen on the hold-out itself, so the published
+    table (``by_horizon``) isn't scored with them. Instead a second model,
+    trained only on data from before the year preceding the hold-out, chooses
+    them on that year by the same rule, and the hold-out is scored with its
+    choices: as the site would have chosen them at the time.
     """
     spec = spec or MODEL_SPECS[pathogen]
     cutoff = ds.latest(pathogen) - pd.Timedelta(weeks=holdout_weeks)
     model = Forecaster(pathogen, spec).fit(ds, until=cutoff)
     lo90, lo50, _, hi50, hi90 = range(len(QUANTILES))
 
+    # The live settings: chosen on the hold-out, used for today's forecasts.
     settings = Forecaster(pathogen, spec)
     settings.fallback = {}
-    by_horizon, by_country = [], {}
+    by_country, held_out = {}, {}
     for i, h in enumerate(HORIZONS):
-        target = f"target_h{h}"
         test = _test_rows(ds, pathogen, cutoff, None, h)
         if test.empty:
             continue
-        actual = test[target].to_numpy()
+        actual = test[f"target_h{h}"].to_numpy()
         countries = test["country"].to_numpy()
         raw = model.predict_raw(test)[:, i, :]
-        err_model = np.abs(actual - raw[:, MID])
-        err_none = np.abs(actual)
-
-        for country in np.unique(countries):
-            rows = countries == country
-            skill = _skill(err_model[rows], err_none[rows])
+        skills, k50, k90 = _choose(raw, actual, countries)
+        for country, skill in skills.items():
             uses_model = skill > 0
             if not uses_model:
                 settings.fallback.setdefault(country, []).append(h)
             by_country.setdefault(country, []).append(
-                {"horizon_weeks": h, "n": int(rows.sum()), "skill_vs_no_change": skill, "uses_model": uses_model}
+                {"horizon_weeks": h, "n": int((countries == country).sum()), "skill_vs_no_change": skill, "uses_model": uses_model}
             )
-
-        pred = raw.copy()
-        fell_back = np.isin(countries, [c for c, hs in settings.fallback.items() if h in hs])
-        pred[fell_back] -= pred[fell_back, MID : MID + 1]
-        err_final = np.abs(actual - pred[:, MID])
-        k50 = _fit_scale(pred, actual, lo50, hi50, 0.5)
-        k90 = _fit_scale(pred, actual, lo90, hi90, 0.9)
         settings.calibration[h] = (k50, k90)
+        held_out[h] = (test, actual, countries, raw)
+
+    # The published table: scored with the settings chosen a year earlier. That's for
+    # reporting only, so if it fails the table says it's in sample and the live
+    # forecasts go ahead unchanged.
+    why_not = "too little earlier data"
+    try:
+        earlier = _choices_before(ds, pathogen, spec, cutoff, holdout_weeks)
+    except Exception:
+        log.exception("%s: couldn't choose the back-test table's settings on the year before; "
+                      "scoring it with the hold-out's own", pathogen)
+        earlier, why_not = None, "the earlier choice failed"
+    by_horizon = []
+    for h, (test, actual, countries, raw) in held_out.items():
+        chosen = earlier["by_horizon"].get(h) if earlier else None
+        if chosen is not None:
+            fallback, k50, k90 = chosen["fallback"], chosen["k50"], chosen["k90"]
+            scored_with = (f"no-change fallback and range widths chosen on {earlier['start'].date()} to "
+                           f"{cutoff.date()}, by a model trained on data up to {earlier['start'].date()}")
+        else:  # say so, and fall back to the hold-out's own choices
+            fallback = [c for c, hs in settings.fallback.items() if h in hs]
+            k50, k90 = settings.calibration[h]
+            scored_with = f"no-change fallback and range widths chosen on this hold-out ({why_not})"
+        err_model = np.abs(actual - raw[:, MID])
+        err_none = np.abs(actual)
+        pred = _with_fallback(raw, countries, fallback)
+        err_final = np.abs(actual - pred[:, MID])
 
         edges = test[list(CATEGORY_EDGES)].to_numpy()
         ys = test["ys"].to_numpy()
@@ -436,10 +546,15 @@ def evaluate(
                 "category_accuracy_not_very_low_no_change": round(float(np.mean((cat_true == cat_none)[busy])), 3) if busy.any() else None,
                 "relative_wis": round(float(wis.mean() / wis_none.mean()), 3) if wis_none.mean() > 0 else None,
                 "bias_log": round(float(np.mean(pred[:, MID] - actual)), 3),
+                "coverage_50": round(_coverage(pred, actual, lo50, hi50, k50), 3),
+                "coverage_90": round(_coverage(pred, actual, lo90, hi90, k90), 3),
                 "coverage_50_raw": round(_coverage(pred, actual, lo50, hi50), 3),
                 "coverage_90_raw": round(_coverage(pred, actual, lo90, hi90), 3),
-                "calibration_50": k50,
-                "calibration_90": k90,
+                # The live range widths (today's forecasts use these), chosen on this hold-out.
+                "calibration_50": settings.calibration[h][0],
+                "calibration_90": settings.calibration[h][1],
+                "out_of_sample": chosen is not None,
+                "scored_with": scored_with,
             }
         )
     metrics = {
@@ -449,8 +564,23 @@ def evaluate(
         "by_horizon": by_horizon,
         "by_country": by_country,
         "fallback": {c: sorted(hs) for c, hs in settings.fallback.items()},
+        "out_of_sample_choices": None if earlier is None else {
+            "chosen_on": [earlier["start"].date().isoformat(), cutoff.date().isoformat()],
+            "train_rows": earlier["train_rows"],
+            "fallback": _by_country({h: c["fallback"] for h, c in earlier["by_horizon"].items()}),
+            "calibration": {str(h): [c["k50"], c["k90"]] for h, c in earlier["by_horizon"].items()},
+        },
     }
     return metrics, settings
+
+
+def _by_country(fallback_by_horizon: dict) -> dict:
+    """{horizon: [countries]} as {country: [horizons]}."""
+    out: dict = {}
+    for h, countries in sorted(fallback_by_horizon.items()):
+        for c in countries:
+            out.setdefault(c, []).append(h)
+    return out
 
 
 def compare(

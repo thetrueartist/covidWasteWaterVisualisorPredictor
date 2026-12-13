@@ -2,10 +2,11 @@ import {
   ACTIVITIES,
   LEVEL_IDS,
   activityById,
+  adviceLevelId,
   adviseEach,
-  expectedLevel,
   lowestWeek,
   mostLikely,
+  outlookRank,
   planWeeks,
 } from "./advisor.js";
 import { drawChart, fillTable } from "./chart.js";
@@ -17,6 +18,7 @@ import {
   gapsFor,
   horizonRows,
   introText,
+  modelChangeNote,
   parseTrackRecord,
   rowCells,
   statusNotes,
@@ -422,7 +424,7 @@ function renderVerdict(r, weeks) {
   let nowLevel = latest.category;
   if (now.available && now.source === "forecast") {
     const ml = mostLikely(now.probs);
-    nowLevel = LEVEL_IDS[Math.min(4, Math.round(expectedLevel(now.probs) - 0.5))];
+    nowLevel = adviceLevelId(now.probs); // the level the planner's verdicts go on
     setChildren(
       nowLine,
       `Estimate for this week (to ${formatDate(now.date)}): most likely `,
@@ -793,7 +795,7 @@ function sortValue(row, key) {
   if (key === "name") return row.r.name.toLowerCase();
   if (key === "index") return row.r.latest.index ?? -1;
   if (key === "trend") return row.r.latest.trend?.pct_per_week ?? -Infinity;
-  if (key === "outlook") return row.next ? expectedLevel(row.next.probs) : -1;
+  if (key === "outlook") return row.next ? outlookRank(row.next.probs) : -1;
   return 0;
 }
 
@@ -892,7 +894,7 @@ function renderAbout() {
   const head = h(
     "thead",
     {},
-    h("tr", {}, ["Weeks after the data", "Right level", "Leaving out quiet weeks", "Vs no change"].map((c, i) => h("th", { scope: "col", class: i ? "num" : null }, c))),
+    h("tr", {}, ["Weeks after the data", "Right level", "Leaving out quiet weeks", "Vs no change", "In 90% range"].map((c, i) => h("th", { scope: "col", class: i ? "num" : null }, c))),
   );
   const body = h(
     "tbody",
@@ -905,6 +907,8 @@ function renderAbout() {
         h("td", { class: "num" }, pair(m.category_accuracy, m.category_accuracy_no_change)),
         h("td", { class: "num" }, pair(m.category_accuracy_not_very_low, m.category_accuracy_not_very_low_no_change)),
         h("td", { class: "num" }, Number.isFinite(m.relative_wis) ? formatSignedPct(100 * (1 - m.relative_wis)) : formatSignedPct(100 * m.skill_vs_no_change_final)),
+        // Only when its ranges were set beforehand: ranges set on the same weeks cover 90% by design.
+        h("td", { class: "num" }, m.out_of_sample === true ? pct(m.coverage_90) : "–"),
       ),
     ),
   );
@@ -925,12 +929,16 @@ function renderAbout() {
   const quiet = model.by_horizon.find((m) => Number.isFinite(m.share_starting_very_low))?.share_starting_very_low;
   const last = model.by_horizon[model.by_horizon.length - 1];
   const leansHigh = Number.isFinite(last?.bias_log) && last.bias_log > Math.log(1.15);
+  const outOfSample = model.by_horizon.length > 0 && model.by_horizon.every((m) => m.out_of_sample === true);
   $("metrics-note").textContent = [
     `Forecasts re-made for ${model.n_series} ${inText(state.virus)} series over the year from ${formatDate(model.holdout_start, true)}, using today's data.`,
-    `The model never trained on those weeks, but its ranges, the switch to no change and which inputs it uses were tuned on them, so read this as a best case, not as a record of what the site said at the time. That record is the live track record below.`,
+    outOfSample
+      ? `The model never trained on those weeks, and its ranges and the switch to no change were set on the year before, as they would have been at the time. Which inputs it uses was chosen with these weeks among others, so it may still flatter the model a little. It isn't a record of what the site said at the time: that's the live track record below.`
+      : `The model never trained on those weeks, but its ranges, the switch to no change and which inputs it uses were tuned on them, so read this as a best case, not as a record of what the site said at the time. That record is the live track record below.`,
     `Brackets show the result of simply assuming no change.`,
     Number.isFinite(quiet) ? `"Quiet weeks" started at very low, where any method does well; they were ${pct(quiet)} of the forecasts.` : "",
     `"Vs no change" compares the whole forecast range with assuming no change but with the same uncertainty.`,
+    outOfSample ? `"In 90% range" is how often the outcome fell inside the forecast's 90% range.` : "",
     `The planner's "This week" is usually 2–3 weeks after the latest data.`,
     `Forecasts are least reliable around peaks and at the start of new waves.`,
     leansHigh ? `Further ahead, this forecast has tended to run high: after a peak, levels have usually fallen faster than it shows.` : "",
@@ -1016,6 +1024,8 @@ function drawTrackRecord(record) {
     ...statusNotes(rows, record.since, state.today),
     "As in the back-test, weeks are counted from the newest week of data, which is usually one to two weeks old when a forecast is published.",
   ];
+  const changed = modelChangeNote(record, state.virus, inText(state.virus));
+  if (changed) notes.push(changed);
   const unscored = unscoredNote(record, state.virus);
   if (unscored) notes.push(unscored);
   const gaps = gapsFor(record, state.virus);

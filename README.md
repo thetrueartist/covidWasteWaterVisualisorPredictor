@@ -76,7 +76,7 @@ Other commands: `./install.sh status`, `./install.sh update`, `./install.sh --he
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-python -m wastewater build      # download data, train, write site/data (5-10 minutes)
+python -m wastewater build      # download data, train, write site/data (10-15 minutes)
 python -m wastewater serve      # http://127.0.0.1:8000
 ```
 
@@ -147,45 +147,69 @@ Time of year made COVID forecasts worse in one of the two test years, so COVID d
 season helped one year and hurt the other. Learning from the other viruses' waves helped COVID in both
 years but didn't help flu or RSV.
 
-**Keeping it honest.** The most recent year is held out and each model is scored against simply
-assuming "no change". Where a model doesn't win for a country and horizon, its forecasts fall back to
-no-change. The same hold-out calibrates the ranges so the 50% and 90% bands cover about 50% and 90% of
-outcomes. The model never trained on those weeks, but the ranges, the fallbacks and the choice of model
-inputs were tuned on that same year, and the forecasts are re-made from today's (revised) data. So these
-back-test numbers are a best case rather than a record of what the site said at the time. That record is
-the live track record below. The site also shows fairer comparisons: accuracy leaving out weeks that start
-at "very low" (over half of COVID's, where any method does well), and the whole forecast range scored
-against "no change" with the same uncertainty. Forecasts are least reliable around peaks and at the start
-of new waves, and COVID's longer-range forecasts have tended to run high after a peak. Published data also
-runs one to two weeks behind, so a "1 week ahead" forecast is often for a week that has already ended.
-Back-test results from the 2 Oct 2026 build (the site shows the latest ones):
+**Keeping it honest.** The most recent year is held out and each model is scored against simply assuming
+"no change". Where a model doesn't win for a country and horizon, its live forecasts fall back to
+no-change. The same hold-out calibrates the live ranges so the 50% and 90% bands cover about 50% and 90%
+of outcomes. Because those choices are made on the hold-out, the back-test table doesn't use them. It
+makes them again the way the site would have at the time: a second model, trained only on data from
+before the year preceding the hold-out, is scored on that year, and the same rules pick the fallbacks and
+range widths there. The hold-out is then scored with those choices, so the table is out of sample. The
+model never trained on the hold-out weeks either. But the choice of model inputs was tested on years that
+include them, and the forecasts are re-made from today's (revised) data, so the table may still flatter
+the model a little. It isn't a record of what the site said at the time: that's the live track record
+below. The site also shows fairer comparisons: accuracy leaving out weeks that start at "very low" (about
+half of COVID's, where any method does well), and the whole forecast range scored against "no change"
+with the same uncertainty. Forecasts are least reliable around peaks and at the start of new waves, and
+COVID's longer-range forecasts have tended to run high after a peak. Published data also runs one to two
+weeks behind, so a "1 week ahead" forecast is often for a week that has already ended. Back-test results
+from the 13 Dec 2026 build, scored out of sample as above (the site shows the latest ones):
 
 | Weeks ahead | 1 | 2 | 3 | 4 | 5 | 6 |
 |---|---|---|---|---|---|---|
-| **COVID-19** typical miss | ±36% | ±54% | ±67% | ±80% | ±93% | ±107% |
-| …assuming no change | ±39% | ±61% | ±79% | ±96% | ±112% | ±129% |
-| Right level | 76% | 69% | 64% | 62% | 60% | 58% |
-| **Flu** typical miss | ±23% | ±37% | ±50% | ±63% | ±76% | ±92% |
-| …assuming no change | ±27% | ±46% | ±64% | ±84% | ±103% | ±124% |
-| Right level | 74% | 64% | 58% | 53% | 50% | 48% |
-| **RSV** typical miss | ±23% | ±34% | ±42% | ±48% | ±55% | ±61% |
-| …assuming no change | ±26% | ±42% | ±57% | ±73% | ±91% | ±111% |
-| Right level | 77% | 70% | 65% | 62% | 60% | 57% |
+| **COVID-19** typical miss | ±37% | ±55% | ±73% | ±87% | ±101% | ±114% |
+| …assuming no change | ±41% | ±64% | ±86% | ±106% | ±127% | ±150% |
+| Right level | 77% | 70% | 64% | 60% | 58% | 56% |
+| In 90% range | 91% | 90% | 87% | 86% | 85% | 84% |
+| **Flu** typical miss | ±25% | ±40% | ±54% | ±68% | ±80% | ±94% |
+| …assuming no change | ±29% | ±48% | ±66% | ±83% | ±100% | ±116% |
+| Right level | 75% | 66% | 60% | 56% | 52% | 49% |
+| In 90% range | 90% | 90% | 90% | 89% | 88% | 87% |
+| **RSV** typical miss | ±26% | ±37% | ±45% | ±51% | ±58% | ±63% |
+| …assuming no change | ±29% | ±45% | ±60% | ±76% | ±92% | ±110% |
+| Right level | 77% | 69% | 64% | 61% | 59% | 56% |
+| In 90% range | 92% | 91% | 93% | 93% | 93% | 94% |
 
-How much more accurate than no-change, by country:
+The 90% ranges came close to covering 90% of outcomes one or two weeks ahead. Further ahead COVID's fell 3
+to 6 points short and flu's up to 3, while RSV's were a little wide. How much more accurate than no-change
+the model was, by country (before any fallback):
 
 | | COVID-19 | Flu | RSV |
 |---|---|---|---|
-| 🏴󠁧󠁢󠁳󠁣󠁴󠁿 Scotland | +5 to +13% | +17 to +33% | +16 to +49% |
-| 🇺🇸 United States | +14 to +20% | +6 to +24% | +10 to +20% |
-| 🇨🇦 Canada | +6 to +17% | +17 to +30% | +7 to +32% |
-| 🇩🇪 Germany | −2 to +11% | +9 to +15% | +12 to +41% |
-| 🇳🇱 Netherlands | +6 to +17% | | |
-| 🇳🇿 New Zealand | −6 to +2% | | |
+| 🏴󠁧󠁢󠁳󠁣󠁴󠁿 Scotland | +5 to +15% | +15 to +33% | +14 to +39% |
+| 🇺🇸 United States | +13 to +20% | +1 to +24% | +9 to +22% |
+| 🇨🇦 Canada | +7 to +22% | +13 to +19% | +7 to +33% |
+| 🇩🇪 Germany | +11 to +20% | +7 to +11% | +10 to +37% |
+| 🇳🇱 Netherlands | +8 to +26% | | |
+| 🇳🇿 New Zealand | −3 to +10% | | |
 
-Where the model loses (New Zealand at one to four weeks, Germany at six weeks for COVID), the site uses
-no-change instead. Flu and RSV follow a yearly season, so they're easier to forecast than COVID. One idea
-tried and dropped: per-level sample weights, which were no more accurate and about 6× slower.
+Where the model loses (New Zealand one week ahead for COVID), the site uses no-change instead. Flu and RSV
+follow a yearly season, so they're easier to forecast than COVID.
+
+**Tested and not shipped.**
+
+- **Giving recent weeks more weight** (a week counting half as much for every 26 weeks it is older). In a
+  two-year back-test, with rules fixed before it was run, it lowered the weighted interval score (which
+  scores the whole forecast range) by 1.6% and 3% for COVID and by 1.5% and 0.6% for RSV. It didn't help
+  flu enough to keep. It was then checked on autumn 2026 (forecasts from late August to late November,
+  made as the daily build would have made them), with a pass mark fixed in advance. RSV failed: 2.8%
+  worse, at every horizon. COVID passed, but only because Germany fell back to "no change" less often.
+  Where the model itself forecast (93% of forecasts), it was about 5% worse. Over all forecasts it was 1%
+  to 6% worse one to four weeks ahead. It also pushed forecasts lower during a rise, when they already
+  ran low, and made training about three times slower. So no virus uses it. It will be tested again once
+  the live track record has more weeks.
+- **Correcting for drift** on top of the recency weighting: it added nothing.
+- **Choosing the live fallback on two years** instead of one.
+- **Per-level sample weights:** no more accurate, and about 6× slower.
 
 **Live track record.** The real test is forecasts made before anyone knew the outcome, so the site's
 forecasts are saved on the day they're published and checked later. If saving fails on a day, that day's
@@ -221,6 +245,11 @@ forecasts are missing from the record, and the workflow run says why:
   bias. The levels use the cut-offs that applied when the forecast was made, as in the back-test.
   Forecasts made in the same week share their errors, so what counts is weeks, not forecasts: the 90%
   range on the gain over no change comes from resampling runs of whole weeks.
+- **Model changes.** The record scores the forecasts, not the go/avoid advice. On 13 Dec 2026 the advice
+  started going on the forecast's middle level (see "Should I go?" below), but no forecast changed, so the
+  record carries on as before. A change to a forecast model is noted under that virus's record. Each saved
+  file records the commit that made it and a hash of the advice code, so the record can be split at a
+  change.
 - **When it means something.** Numbers appear once 8 weeks of data have been checked. Until 26 weeks
   (about one winter) they're marked as still settling, and only then does the site give a verdict, which
   says "not clearly different" unless the 90% range rules out no difference, and "about the same" if the
@@ -237,16 +266,26 @@ it writes one saying the track record couldn't be updated this time. Self-hosted
 the same record in a local `forecast-archive/` folder and score it after each daily refresh. The scoring
 rules are in `wastewater/scoring.py`.
 
-**Should I go?** `site/js/advisor.js` adds the expected level (averaged over the forecast's probabilities,
-so uncertainty counts), the activity's exposure, and +1.25 if you or someone you'll see is at higher risk.
-That total maps to the four verdicts, worked out separately for each virus you tick. A gig at very low
-levels is a go. Visiting a care home while levels are high says postpone. The tips follow whichever virus
-gives the strictest verdict, and a better week is one where even the strictest virus gets a gentler verdict.
+**Should I go?** `site/js/advisor.js` starts from the middle of the forecast for that week: the level it's
+as likely to come in above as below (its median). It adds the activity's exposure, and +1.25 if you or
+someone you'll see is at higher risk. That total maps to the four verdicts, worked out separately for each
+virus you tick. A gig at very low levels is a go. Visiting a care home while levels are high says
+postpone. The tips follow whichever virus gives the strictest verdict, and a better week is one where even
+the strictest virus gets a gentler verdict. "Lowest ahead", the general advice for this week and the areas
+table's "Next week" sort use the same middle level, so they agree with the verdicts. Until 13 Dec 2026 the
+advice used the level averaged over the forecast's probabilities instead. In a two-year back-test, 2 to 3
+weeks ahead, the middle level's verdicts matched the ones the real level would have given 2 to 7 points
+more often, and were too relaxed 2 to 5 points less often, for every virus in both years. The average had
+done no better than repeating the latest level. The autumn 2026 check, with a pass mark fixed in advance,
+also found a gain in agreement for every virus (6.5 to 10.6 points). There, though, RSV's verdicts were
+not less often too relaxed, and for RSV simply repeating the latest level did slightly better still. A
+stricter rule for people at higher risk, going on a higher point of the forecast, was tried and dropped:
+it was too cautious.
 
 ## Development
 
 ```bash
-pytest       # adapters, preprocessing, models, archive, scoring, server, installer, build (about a minute)
+pytest       # adapters, preprocessing, models, archive, scoring, server, installer, build (about two minutes)
 npm test     # go/avoid logic and the track record display (node --test, no dependencies)
 ```
 

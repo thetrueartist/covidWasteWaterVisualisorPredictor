@@ -38,7 +38,7 @@ and `sewer-signal-refresh.timer`), otherwise cron. Open
   [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/),
   or put it behind Caddy (option 3).
 - **Hardware:** about 1 GB of disk. The daily build trains three forecast
-  models (COVID-19, flu and RSV). It takes about 6 minutes on a 4-core
+  models (COVID-19, flu and RSV). It takes about 9 minutes on a 4-core
   machine, longer on a Raspberry Pi, and briefly needs about 600 MB of RAM.
   A Raspberry Pi 4 or 5 on a 64-bit OS copes fine.
 - **Manage it:** `./install.sh status`, `./install.sh update`,

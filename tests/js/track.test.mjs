@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { toISO } from "../../site/js/dates.js";
+import { formatDate } from "../../site/js/format.js";
 import {
   COUNTRIES,
   COUNTRY_NAMES,
@@ -14,6 +15,8 @@ import {
   headline,
   horizonRows,
   introText,
+  MODEL_CHANGES,
+  modelChangeNote,
   parseTrackRecord,
   rowCells,
   statusFor,
@@ -245,4 +248,26 @@ test("the opening sentence doesn't promise more than the workflow can", () => {
   }
   data.by_virus.covid = { issues: 30, available: false };
   assert.match(introText(parseTrackRecord(data), "covid", "COVID-19"), /It may be back after the next daily update\.$/);
+});
+
+test("no forecast model has changed since recording started, so there's no change note", () => {
+  const record = parseTrackRecord(sample());
+  assert.deepEqual(MODEL_CHANGES, {}); // the 13 Dec 2026 change was to the advice, which the record doesn't score
+  for (const virus of ["covid", "flu", "rsv"]) assert.equal(modelChangeNote(record, virus, virus), null);
+});
+
+test("a model change is noted only for its virus, once the record spans it", () => {
+  const record = parseTrackRecord(sample());
+  assert.equal(record.since, "2026-10-06");
+  const changes = { covid: "2026-12-13" };
+  const note = modelChangeNote(record, "covid", "COVID-19", changes);
+  assert.ok(note.startsWith(`The COVID-19 forecast model was changed on ${formatDate("2026-12-13", true)}.`));
+  assert.match(note, /counted together/);
+  assert.equal(modelChangeNote(record, "flu", "flu", changes), null);
+  assert.equal(modelChangeNote(record, "rsv", "RSV", changes), null);
+  assert.equal(modelChangeNote({ ...record, since: "2026-12-13" }, "covid", "COVID-19", changes), null); // all after it
+  assert.equal(modelChangeNote({ ...record, since: null }, "covid", "COVID-19", changes), null);
+  assert.equal(modelChangeNote({ state: "off" }, "covid", "COVID-19", changes), null);
+  assert.equal(modelChangeNote(null, "covid", "COVID-19", changes), null);
+  assert.equal(modelChangeNote(record, "constructor", "x", changes), null);
 });

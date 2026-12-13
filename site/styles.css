@@ -1179,8 +1179,8 @@ th.num {
   margin-top: 8px;
 }
 
-/* six columns: let the headings wrap so the table fits beside the back-test */
-.metrics.live th {
+/* five or six columns: let the headings wrap so the tables fit beside the text */
+.metrics th {
   white-space: normal;
   vertical-align: bottom;
 }
