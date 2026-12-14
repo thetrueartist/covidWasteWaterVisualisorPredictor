@@ -146,6 +146,18 @@ jobs:
           if [ "$ARCHIVE_OK" = true ]; then reason=score; else reason=fetch; fi
           printf '{"schema":1,"recording":true,"available":false,"reason":"%s","generated_at":"%s"}\n' \
             "$reason" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > site/data/track-record.json
+      # Every rating and number shown next to the forecasts, worked out again
+      # from the data just built and compared with what the page will say. A
+      # mismatch is flagged on the run but never stops the deploy. Uses the
+      # runner's own Node: the check has no dependencies.
+      - name: Check the numbers next to the forecasts
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if ! node tests/js/site_numbers.mjs site/data; then
+            echo "::warning title=Numbers next to the forecasts::Some don't match the data just built. See this step's log."
+            exit 1
+          fi
       - name: Collect new forecast files
         id: new
         run: |

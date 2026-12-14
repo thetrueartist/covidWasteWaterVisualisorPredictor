@@ -47,9 +47,12 @@ the site's fallback publishes) for the interval and probability scores, plus
 
 Results are grouped by virus and horizon for everything the site published
 (model and fallback together: that's what people saw), with diagnostics by
-method, country and kind of area. Uncertainty comes from resampling runs of
-whole data weeks (a moving-block bootstrap), because forecasts made in the
-same week share their errors: what counts is weeks, not forecasts.
+method, country and kind of area, and by whether the area was rising, steady
+or falling when the forecast was made (the site's own trend rule, risk.trend,
+applied to the saved tail; the archive itself doesn't change). Uncertainty
+comes from resampling runs of whole data weeks (a moving-block bootstrap),
+because forecasts made in the same week share their errors: what counts is
+weeks, not forecasts.
 """
 
 from __future__ import annotations
@@ -87,6 +90,11 @@ N_BOOT = 1000
 BOOT_SEED = 20261006
 CI_LEVEL = 0.9
 GAP_DAYS = 10
+# The site's trend rule (risk.TREND_STEADY; a test checks): a smoothed level changing by at
+# least 10% a week over the last two weeks is rising, by at least 10% down falling.
+RISING_SLOPE = math.log(1.10)
+PHASES = ("rising", "steady", "falling")
+UNKNOWN_PHASE = -1
 
 ISSUED_LATE = "issued after target known"
 NOT_SETTLED = "not settled yet"
@@ -252,11 +260,30 @@ class _Area:
         self.first: dict = {}  # (data week, h) -> (issued, line, q, probs, method code)
 
 
+def origin_phase(line: _Line) -> int:
+    """Index into PHASES of the area's trend at the forecast's data week, or UNKNOWN_PHASE.
+
+    risk.trend on the saved tail: the change between the last three weeks that
+    have a value, if they span at most three weeks, halved.
+    """
+    weeks = [w for w, v in enumerate(line.logs) if not math.isnan(v)]
+    if len(weeks) < 3 or weeks[-1] - weeks[-3] > 3:
+        return UNKNOWN_PHASE
+    slope = (line.logs[weeks[-1]] - line.logs[weeks[-3]]) / 2
+    if slope >= RISING_SLOPE:
+        return PHASES.index("rising")
+    if slope <= -RISING_SLOPE:
+        return PHASES.index("falling")
+    return PHASES.index("steady")
+
+
 class _Rows:
     """Scored forecasts for one virus, as columns."""
 
     def __init__(self):
-        self.cols: dict[str, list] = {k: [] for k in ("country", "kind", "method", "h", "week", "a", "s", "q", "c", "probs", "rescaled", "below")}
+        self.cols: dict[str, list] = {
+            k: [] for k in ("country", "kind", "method", "h", "week", "phase", "a", "s", "q", "c", "probs", "rescaled", "below")
+        }
 
     def add(self, **kw):
         for k, v in kw.items():
@@ -407,6 +434,7 @@ def _score_folder(virus: str, country: str, files: list[Path], rows: _Rows, unsc
                 method=method,
                 h=h,
                 week=D.toordinal() // 7,
+                phase=origin_phase(ln),
                 a=actual,
                 s=_log_units(ln.latest, off),
                 q=[_log_units(v, off) for v in q],
@@ -493,12 +521,15 @@ def summarise(cols: dict[str, np.ndarray], m: dict[str, np.ndarray], sel: np.nda
         relative_wis_excl_below_detection=_r(_ratio(mean("wis", excl), mean("wis_none", excl))) if excl.any() else None,
         right_level_gain_ci90=None,
         relative_wis_ci90=None,
+        bias_ci90=None,
     )
     if issue_weeks >= MIN_WEEKS:
         gain = block_bootstrap_ci(weeks, m["right"][sel] - m["right_none"][sel], np.ones(n), block=h + 1)
         rel = block_bootstrap_ci(weeks, m["wis"][sel], m["wis_none"][sel], block=h + 1)
+        bias = block_bootstrap_ci(weeks, m["bias"][sel], np.ones(n), block=h + 1)
         out["right_level_gain_ci90"] = None if gain is None else [_r(v) for v in gain]
         out["relative_wis_ci90"] = None if rel is None else [_r(v) for v in rel]
+        out["bias_ci90"] = None if bias is None else [_r(v) for v in bias]
     return out
 
 
@@ -515,11 +546,22 @@ def _grouped(cols, m, key: str, labels) -> dict:
 def summarise_virus(cols: dict[str, np.ndarray]) -> dict:
     m = _per_forecast(cols)
     countries = sorted(set(cols["country"].tolist()))
+    phases = list(enumerate(PHASES))
+    by_country_phase = {}
+    for c in countries:
+        in_country = cols["country"] == c
+        groups = _grouped({**cols, "phase": np.where(in_country, cols["phase"], UNKNOWN_PHASE)}, m, "phase", phases)
+        if groups:
+            by_country_phase[c] = groups
     return {
         "by_horizon": [summarise(cols, m, cols["h"] == h, h) for h in HORIZONS],
         "by_method": _grouped(cols, m, "method", list(enumerate(archive.METHODS))),
         "by_country": _grouped(cols, m, "country", [(c, c) for c in countries]),
         "by_area_kind": _grouped(cols, m, "kind", list(enumerate(KINDS))),
+        # By the area's trend when the forecast was made (forecasts whose trend couldn't be
+        # worked out are in the other groups only).
+        "by_phase": _grouped(cols, m, "phase", phases),
+        "by_country_phase": by_country_phase,
     }
 
 

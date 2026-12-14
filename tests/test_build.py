@@ -2,12 +2,14 @@
 
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from tests.conftest import wave_series
-from wastewater.build import build
+from wastewater.build import build, noise_by_level, series_noise, site_noise_ratios
 from wastewater.model import HORIZONS
+from wastewater.preprocess import prepare
 from wastewater.sources.base import RawSeries, Signal, Source, SourceInfo
 
 
@@ -76,6 +78,13 @@ def test_index(built):
     assert set(alpha["viruses"]) == {"covid", "flu"} and set(beta["viruses"]) == {"covid"}
     assert alpha["viruses"]["flu"]["signal"]["kind"] == "lab tests"
     assert alpha["viruses"]["covid"]["file"] == "alpha-covid.json"
+    # How noisy each kind of area is; with only two countries there's no "other countries" to compare with.
+    for c in index["countries"]:
+        for meta in c["viruses"].values():
+            noise = meta["noise"]
+            assert noise["window_weeks"] == 104 and noise["site_ratio"] is None
+            assert set(noise["levels"]) <= {"national", "region"}  # the stale site isn't shown, so isn't measured
+            assert all(v["median"] > 0 and v["series"] >= 1 for v in noise["levels"].values())
 
 
 def test_country_file(built):
@@ -351,3 +360,52 @@ def test_scotland_falls_back_per_virus_when_download_links_change(tmp_path, monk
     assert run() == ({"covid", "flu", "rsv"}, [])
     state.update(week=3, broken="national")  # new links again, now the wastewater file is junk
     assert run() == ({"covid", "flu", "rsv"}, [])
+
+
+# ---------- how noisy each kind of area's readings are ----------
+def test_noise_is_the_scatter_of_measured_weeks_around_the_smoothed_level():
+    values = wave_series(weeks=160, noise=0.3, seed=4)
+    values = values.drop(values.index[[100, 120, 121, 140]])  # gaps, filled in between measurements
+    p = prepare(RawSeries("s", "S", "site", "Sites", values), "x", "N")
+    until = p.last_date
+    window = slice(until - pd.Timedelta(weeks=103), until)
+    measured = p.weekly.loc[window].notna()
+    assert (~measured).sum() == 4 and p.y.loc[window].notna().all()
+    want = np.std((p.y - p.ys).loc[window][measured].to_numpy(), ddof=1)
+    assert series_noise(p, until) == pytest.approx(want)
+    with_filled = np.std((p.y - p.ys).loc[window].to_numpy(), ddof=1)
+    assert series_noise(p, until) != pytest.approx(with_filled)
+    # too few measured weeks in the last two years
+    short = prepare(RawSeries("t", "T", "site", "Sites", wave_series(weeks=25)), "x", "N")
+    assert series_noise(short, short.last_date) is None
+    # on slow waves (little smoothing lag), noisier readings measure as more noise
+    calm, rough = (prepare(RawSeries("c", "C", "site", "Sites", wave_series(weeks=160, period=200, noise=n, seed=4)), "x", "N")
+                   for n in (0.05, 0.3))
+    assert series_noise(calm, calm.last_date) < series_noise(rough, rough.last_date) / 3
+
+
+def test_noise_by_level_takes_the_median_of_each_kind_of_area():
+    def series(level, noise, seed):
+        return prepare(RawSeries(f"{level}{seed}", "A", level, "G", wave_series(weeks=160, noise=noise, seed=seed)), "x", "N")
+
+    ps = [series("site", n, i) for i, n in enumerate((0.1, 0.2, 0.4))] + [series("national", 0.05, 9)]
+    until = max(p.last_date for p in ps)
+    got = noise_by_level(ps, until)
+    assert set(got) == {"site", "national"}
+    assert got["site"]["series"] == 3 and got["national"]["series"] == 1
+    assert got["site"]["median"] == pytest.approx(series_noise(ps[1], until), rel=1e-3)
+
+
+def test_site_noise_is_compared_with_the_median_of_the_other_countries():
+    levels = {
+        "a": {"site": {"median": 0.6, "series": 9}, "national": {"median": 0.2, "series": 1}},
+        "b": {"site": {"median": 0.3, "series": 4}},
+        "c": {"site": {"median": 0.2, "series": 2}},
+        "d": {"region": {"median": 0.3, "series": 5}},
+    }
+    got = site_noise_ratios(levels)
+    assert got["a"] == {"site_ratio": 2.4, "site_others_median": 0.25, "site_others_countries": 2}
+    assert got["b"]["site_ratio"] == 0.75 and got["c"]["site_ratio"] == 0.444  # 3 significant figures
+    assert got["d"] == {"site_ratio": None, "site_others_median": None, "site_others_countries": 0}  # no single sites
+    two = site_noise_ratios({k: levels[k] for k in ("a", "b")})
+    assert two["a"]["site_ratio"] is None  # needs at least two other countries

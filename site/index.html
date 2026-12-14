@@ -53,9 +53,10 @@
       <section class="card" aria-labelledby="outlook-heading">
         <div class="card-head">
           <h2 id="outlook-heading">Next few weeks</h2>
-          <p class="card-sub">Chance of each level, from the forecast model. Darker blue means more virus.</p>
+          <p class="card-sub">Chance of each level, from the forecast model. Darker blue means more virus. Under each week: how forecasts that far ahead have done across the country, against assuming no change.</p>
         </div>
         <ol class="weeks" id="weeks"></ol>
+        <p class="weeks-note" id="weeks-note" hidden></p>
         <ul class="level-key" id="level-key" aria-label="Level colours"></ul>
       </section>
 
@@ -179,6 +180,10 @@
         <h3>The forecast</h3>
         <p>Each virus has its own gradient-boosted models, trained on every area that publishes that virus. They look at how fast each area's level has been changing, and at the trend across its whole country. They predict a range for each of the next six weeks, not a single number. Which inputs each virus's model uses was chosen by testing the options on two separate held-out years. Published data runs one to two weeks behind, so part of the forecast covers weeks that have already started.</p>
         <p>Where the model did no better than "assume nothing changes" in back-testing, that country's forecast uses no change instead. The back-test table re-makes the past year's forecasts using today's data. The model never trained on those weeks. Its ranges and the switch to no change were set on the year before, as they would have been at the time, so the table is out of sample. Which inputs it uses was chosen with these weeks among others, so it may still flatter the model a little. It isn't a record of what the site said at the time. Every forecast the site publishes is also saved and checked once the real data arrives: that's the live track record.</p>
+        <h3>How sure each week's forecast is</h3>
+        <p>Each week in "Next few weeks" is rated on forecasts made that many weeks after the data, across all areas in the country. The rule, and a stability check it passed, were fixed in advance. "Beats 'no change'" means the forecast range scored better than assuming nothing changes, with its 90% interval on the better side. It also got the level right more often. Otherwise it's "Not clearly better", which early on often means too soon to tell. Until 8 weeks of forecasts have been checked, it's "Not rated yet".</p>
+        <p>Open a rating for the numbers behind it and where they come from.</p>
+        <p>Rising areas get a note where forecasts made in rises clearly came in low two weeks after the data. Single treatment works get one where their country's treatment-works readings are at least 1.5 times as noisy as typical ones elsewhere.</p>
         <h3>The advice</h3>
         <p>"Should I go?" goes on the middle of the forecast for the week you pick: the level it's as likely to come in above as below. Then it allows for how much shared indoor air the activity involves, and takes extra care if you're at higher risk. Each virus gets its own verdict. In a back-test over two years, and again on autumn 2026, this matched the verdict the real level would have given more often than averaging over the forecast did.</p>
         <h3>What it can't tell you</h3>

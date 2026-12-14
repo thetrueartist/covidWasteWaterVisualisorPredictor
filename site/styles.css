@@ -547,6 +547,43 @@ select {
   color: var(--ink-2);
 }
 
+/* How forecasts this far ahead have done: one short line, details on demand. */
+.week-check {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+
+.week-check summary {
+  cursor: pointer;
+  min-height: 24px;
+  padding-block: 2px;
+}
+
+.week-check details[open] summary {
+  margin-bottom: 4px;
+}
+
+.week-check p {
+  margin: 4px 0 0;
+}
+
+.week-check p:first-child {
+  margin-top: 0;
+}
+
+.rating {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.weeks-note {
+  font-size: var(--step--1);
+  color: var(--ink-2);
+}
+
 .week-odds strong {
   color: var(--ink);
 }

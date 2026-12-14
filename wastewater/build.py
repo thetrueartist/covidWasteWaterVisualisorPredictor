@@ -3,7 +3,8 @@
 Output (``site/data`` by default):
 
 * ``index.json``: countries and the viruses each publishes, level definitions,
-  and each virus model's back-test results
+  each virus model's back-test results, and how noisy each kind of area's
+  readings are
 * ``<country>-<virus>.json``: every active area with history, latest status
   and forecast for one virus
 
@@ -49,6 +50,9 @@ ACTIVE_WITHIN_WEEKS = forecast_archive.ACTIVE_WITHIN_WEEKS
 # Single treatment plants are numerous; their pandemic-era history adds a lot
 # of bytes and nothing to the two-year comparison, so it is trimmed.
 SITE_HISTORY_START = pd.Timestamp("2022-01-02")
+# Noise of a series: how far its weekly readings scatter around its smoothed level, over
+# the measured weeks of the last two years; series with fewer measured weeks are left out.
+NOISE_MIN_WEEKS = 26
 
 
 def sig(x, digits: int = 4):
@@ -268,6 +272,49 @@ def area_line(region: dict, p: Prepared) -> dict:
     }
 
 
+def series_noise(p: Prepared, until: pd.Timestamp) -> float | None:
+    """Std of (weekly log value - smoothed level) over the measured weeks of the 104 up to ``until``.
+
+    Weeks filled in between measurements don't count. None with fewer than
+    NOISE_MIN_WEEKS measured weeks.
+    """
+    start = until - pd.Timedelta(weeks=WINDOW_WEEKS - 1)
+    measured = p.weekly.loc[start:until].notna()
+    dev = (p.y - p.ys).loc[start:until][measured]
+    dev = dev[np.isfinite(dev)]
+    if len(dev) < NOISE_MIN_WEEKS:
+        return None
+    return float(np.std(dev.to_numpy(), ddof=1))
+
+
+def noise_by_level(series: list[Prepared], until: pd.Timestamp) -> dict:
+    """{area level: {"median": noise, "series": count}} over the series whose noise can be measured."""
+    values: dict[str, list[float]] = {}
+    for p in series:
+        v = series_noise(p, until)
+        if v is not None:
+            values.setdefault(p.raw.level, []).append(v)
+    return {level: {"median": sig(np.median(vs), 3), "series": len(vs)} for level, vs in values.items()}
+
+
+def site_noise_ratios(levels_by_country: dict[str, dict]) -> dict[str, dict]:
+    """Each country's single-site noise against the median of the other countries' (one virus).
+
+    Needs at least two other countries with site series; otherwise the ratio is None.
+    """
+    site = {c: lv["site"]["median"] for c, lv in levels_by_country.items() if "site" in lv}
+    out = {}
+    for c in levels_by_country:
+        others = [v for o, v in site.items() if o != c]
+        ok = c in site and len(others) >= 2 and np.median(others) > 0
+        out[c] = {
+            "site_ratio": sig(site[c] / np.median(others), 3) if ok else None,
+            "site_others_median": sig(np.median(others), 3) if ok else None,
+            "site_others_countries": len(others) if ok else 0,
+        }
+    return out
+
+
 def summarise(regions: list[dict]) -> dict:
     counts = {c["id"]: 0 for c in CATEGORIES}
     for r in regions:
@@ -363,6 +410,7 @@ def build(
             "train_rows": forecaster.n_train_rows,
         }
 
+        noise_levels: dict[str, dict] = {}
         for cid, info in infos.items():
             series = [p for p in of_virus if p.country == cid]
             if not series:
@@ -407,6 +455,10 @@ def build(
                     }
                     _save_issue(archive, archive_new, cid, pathogen, regions, active, header, issued)
                 signal = info.signals[pathogen]
+                try:  # a diagnostic: never worth losing the country's forecasts over
+                    noise_levels[cid] = noise_by_level(active, latest)
+                except Exception:
+                    log.exception("%s: couldn't measure the %s noise", cid, pathogen)
                 published[cid][pathogen] = {
                     "file": file,
                     "latest_date": iso(latest),
@@ -424,6 +476,9 @@ def build(
             except Exception as exc:
                 log.exception("%s: couldn't publish %s", cid, pathogen)
                 errors.append({"country": cid, "virus": pathogen, "error": _failure(exc)})
+        for cid, ratio in site_noise_ratios(noise_levels).items():
+            if pathogen in published[cid]:
+                published[cid][pathogen]["noise"] = {"window_weeks": WINDOW_WEEKS, "levels": noise_levels[cid], **ratio}
 
     countries_out = [
         {

@@ -402,3 +402,42 @@ def test_without_an_earlier_year_the_table_says_it_is_in_sample(dataset):
         assert m["out_of_sample"] is False
         assert m["scored_with"].endswith("(too little earlier data)")
         assert [m["calibration_50"], m["calibration_90"]] == list(settings.calibration[m["horizon_weeks"]])
+
+
+def test_back_test_rows_per_country_add_up_to_the_table(dataset, evaluated):
+    """Each country's back-test, horizon by horizon: the same forecasts as the table, split up,
+    plus the bias of those made while the area was rising (the site's own trend rule)."""
+    metrics, _ = evaluated
+    rows = metrics["by_country_horizon"]
+    assert set(rows) == {"north", "south"}
+    cutoff = dataset.latest("covid") - pd.Timedelta(weeks=40)
+    model = Forecaster("covid", SMALL).fit(dataset, until=cutoff)
+    chosen = metrics["out_of_sample_choices"]
+    mid = model_module.MID
+    for i, m in enumerate(metrics["by_horizon"]):
+        h = m["horizon_weeks"]
+        parts = {c: next(r for r in rows[c] if r["horizon_weeks"] == h) for c in rows}
+        assert sum(p["n"] for p in parts.values()) == m["n"]
+        for key in ("category_accuracy", "category_accuracy_no_change", "coverage_90", "bias_log"):
+            pooled = sum(p["n"] * p[key] for p in parts.values()) / m["n"]
+            assert pooled == pytest.approx(m[key], abs=2e-3), key
+        test = _test_rows(dataset, "covid", cutoff, None, h)
+        raw = model.predict_raw(test)[:, i, :]
+        fallback = [c for c, hs in chosen["fallback"].items() if h in hs]
+        pred = model_module._with_fallback(raw, test["country"].to_numpy(), fallback)
+        actual = test[f"target_h{h}"].to_numpy()
+        rising = (test["d2"] / 2 >= np.log(1.10)).to_numpy()
+        for c, p in parts.items():
+            assert p["out_of_sample"] is True
+            here = (test["country"] == c).to_numpy()
+            assert p["weeks"] == test.loc[here, "date"].nunique()
+            r = p["rising"]
+            sel = here & rising
+            assert (r["n"], r["weeks"]) == (int(sel.sum()), test.loc[sel, "date"].nunique())
+            assert 0 < r["n"] < p["n"]  # the fixture's waves rise part of the time
+            assert r["bias_log"] == round(float(np.mean(pred[sel, mid] - actual[sel])), 3)
+            if r["weeks"] >= 8:
+                lo, hi = r["bias_ci90"]
+                assert lo <= r["bias_log"] <= hi
+            else:
+                assert r["bias_ci90"] is None

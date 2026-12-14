@@ -271,3 +271,19 @@ test("a model change is noted only for its virus, once the record spans it", () 
   assert.equal(modelChangeNote(null, "covid", "COVID-19", changes), null);
   assert.equal(modelChangeNote(record, "constructor", "x", changes), null);
 });
+
+test("the interval of relative WIS, the bias and the rows by trend are read and checked", () => {
+  const r = cleanRow(row(2, 10, { relative_wis_ci90: [0.8, 0.95], bias: -0.12, bias_ci90: [-0.2, -0.05] }));
+  assert.deepEqual([r.relativeWisCI, r.bias, r.biasCI], [[0.8, 0.95], -0.12, [-0.2, -0.05]]);
+  const junk = cleanRow(row(2, 10, { relative_wis_ci90: [-0.1, 0.9], bias: 1e6, bias_ci90: [0.1, -0.1] }));
+  assert.deepEqual([junk.relativeWisCI, junk.bias, junk.biasCI], [null, null, null]);
+  const data = sample();
+  data.by_virus.covid.by_country_phase = {
+    germany: { rising: [row(2, 9, { bias: -0.3 })], sideways: [row(2, 9)] },
+    atlantis: { rising: [row(2, 9)] },
+  };
+  const rec = parseTrackRecord(data);
+  assert.deepEqual(Object.keys(rec.viruses.covid.phases), ["germany"]);
+  assert.deepEqual(Object.keys(rec.viruses.covid.phases.germany), ["rising"]);
+  assert.equal(rec.viruses.covid.phases.germany.rising[0].bias, -0.3);
+});

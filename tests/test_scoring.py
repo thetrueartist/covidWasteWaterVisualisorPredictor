@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from statistics import median
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from tests.archive_helpers import PROBS, T0, area, header_for, lg, put, raw_issue, tail
@@ -96,6 +97,7 @@ def test_constants_match_the_model_and_the_site():
     assert archive.LEVEL_IDS == tuple(risk.CATEGORY_IDS)
     assert archive.AREA_LEVELS == LEVELS
     assert archive.MIN_OFFSET == preprocess.MIN_OFFSET
+    assert scoring.RISING_SLOPE == risk.TREND_STEADY
 
 
 def test_to_log_treats_below_zero_as_zero():
@@ -516,7 +518,7 @@ def columns(n_weeks, per_week=20, h=1, seed=0):
     c = np.tile([2.0, 2.7, 3.3, 4.0], (n, 1))
     return {
         "country": np.array(["alpha"] * n), "kind": np.zeros(n, int), "method": np.zeros(n, int),
-        "h": np.full(n, h), "week": np.repeat(np.arange(n_weeks) + 2900, per_week), "a": a,
+        "h": np.full(n, h), "week": np.repeat(np.arange(n_weeks) + 2900, per_week), "phase": rng.integers(-1, 3, n), "a": a,
         "s": a + rng.normal(0, 0.5, n), "q": q, "c": c, "probs": np.tile(PROBS, (n, 1)),
         "rescaled": np.zeros(n, bool), "below": np.zeros(n, bool),
     }
@@ -531,7 +533,10 @@ def test_intervals_appear_from_8_weeks(weeks, state, has_ci):
     r = scoring.summarise_virus(columns(weeks))["by_horizon"][0]
     assert (r["issue_weeks"], r["status"]) == (weeks, state)
     assert (r["right_level_gain_ci90"] is not None) == has_ci and (r["relative_wis_ci90"] is not None) == has_ci
+    assert (r["bias_ci90"] is not None) == has_ci
     if has_ci:
+        lo, hi = r["bias_ci90"]
+        assert lo <= r["bias"] <= hi
         lo, hi = r["right_level_gain_ci90"]
         assert lo <= r["right_level"] - r["right_level_no_change"] <= hi
         lo, hi = r["relative_wis_ci90"]
@@ -618,3 +623,61 @@ def test_score_command_needs_an_archive(tmp_path, capsys):
     assert not (tmp_path / "x.json").exists()
     with pytest.raises(SystemExit):
         cli.main(["build", "--archive-new", str(tmp_path / "new")])
+
+
+# ---------- by the area's trend when the forecast was made ----------
+def _phase_of(logs):
+    """origin_phase of an area line whose tail holds ``logs`` (None = a missing week)."""
+    line = area(tail_=tail(D, logs=logs))
+    return scoring.PHASES[i] if (i := scoring.origin_phase(scoring._Line(line))) >= 0 else None
+
+
+def test_origin_phase_is_the_sites_own_trend_rule():
+    """The same answer as risk.trend on the same weeks, missing weeks and all."""
+    rng = np.random.default_rng(11)
+    names = {"rising_fast": "rising", "rising": "rising", "steady": "steady", "falling": "falling",
+             "falling_fast": "falling"}
+    seen = set()
+    for _ in range(400):
+        logs = list(np.round(np.cumsum(rng.normal(0, 0.15, archive.TAIL_WEEKS)) + 3, 5))
+        for k in rng.choice(archive.TAIL_WEEKS, size=rng.integers(0, 5), replace=False):
+            logs[k] = None
+        logs[-1] = logs[-1] if logs[-1] is not None else 3.0  # the newest week always has a value
+        weeks = [date.fromisoformat(D) - WEEK * (archive.TAIL_WEEKS - 1 - i) for i in range(archive.TAIL_WEEKS)]
+        ys = pd.Series([np.nan if v is None else v for v in logs], index=pd.to_datetime(weeks))
+        want = risk.trend(ys)
+        got = _phase_of(logs)
+        assert got == (None if want is None else names[want["label"]]), logs
+        seen.add(got)
+    assert seen == {"rising", "steady", "falling", None}
+
+
+def test_ten_percent_a_week_is_the_line():
+    flat = [3.0] * 10
+    up = round(log(1.10), 5) + 1e-5  # just over the line, after the tail's rounding to 5 decimals
+    assert _phase_of(flat + [3.0, 3.0 + up, 3.0 + 2 * up]) == "rising"
+    assert _phase_of(flat + [3.0, 3.0 - up, 3.0 - 2 * up]) == "falling"
+    assert _phase_of(flat + [3.0, 3.05, 3.1]) == "steady"
+    assert _phase_of([None] * 11 + [3.0, 3.5]) is None  # two weeks aren't a trend
+
+
+def test_forecasts_are_also_grouped_by_the_trend_when_they_were_made(tmp_path):
+    rising_tail = tail(D, [15.0] * 10 + [8.0, 11.0, 15.0])  # up about 37% a week over two weeks
+    three_issues(tmp_path, issue_tail=rising_tail)
+    put(tmp_path, T0, [area(as_of=D)], country="beta")  # steady, never settled
+    cv = record(tmp_path)["by_virus"]["covid"]
+    assert list(cv["by_phase"]) == ["rising"]
+    rising = cv["by_phase"]["rising"][0]
+    assert (rising["h"], rising["n"]) == (1, 1)
+    assert rising["bias"] == h1(record(tmp_path))["bias"]
+    assert list(cv["by_country_phase"]) == ["alpha"] and list(cv["by_country_phase"]["alpha"]) == ["rising"]
+    assert cv["by_country_phase"]["alpha"]["rising"][0]["n"] == 1
+
+
+def test_phase_groups_split_the_forecasts_they_can_place():
+    cols = columns(12)
+    cv = scoring.summarise_virus(cols)
+    known = cols["phase"] >= 0
+    assert sum(cv["by_phase"][p][0]["n"] for p in cv["by_phase"]) == known.sum() < len(known)
+    for p, rows in cv["by_phase"].items():
+        assert rows == cv["by_country_phase"]["alpha"][p]

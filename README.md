@@ -242,7 +242,9 @@ forecasts are missing from the record, and the workflow run says why:
   and the no-change fallback together): how often it was at the right level against assuming no change,
   the typical miss, how often the outcome fell in the 50% and 90% ranges, the interval and ranked
   probability scores against no change with the same spread and against a flat 20% per level, and the
-  bias. The levels use the cut-offs that applied when the forecast was made, as in the back-test.
+  bias, also split by whether the area was rising, steady or falling when the forecast was made (the
+  site's own trend rule, applied to the saved 13 weeks; the archive format is unchanged). The levels use
+  the cut-offs that applied when the forecast was made, as in the back-test.
   Forecasts made in the same week share their errors, so what counts is weeks, not forecasts: the 90%
   range on the gain over no change comes from resampling runs of whole weeks.
 - **Model changes.** The record scores the forecasts, not the go/avoid advice. On 13 Dec 2026 the advice
@@ -257,7 +259,9 @@ forecasts are missing from the record, and the workflow run says why:
   includes forecasts from areas that stopped reporting (whose data fell more than 6 weeks behind the
   rest of their country) before their target week came in, which are also counted by the level the area
   was at, because areas that drop out when levels are low could flatter the record. The site lists any
-  country that has stopped saving.
+  country that has stopped saving. The ratings next to each forecast week (below) follow their own rule,
+  fixed in advance, and start at 8 weeks; until 26 weeks the numbers behind them say they're still
+  settling.
 
 `python -m wastewater score --archive DIR` writes `site/data/track-record.json`; on GitHub this runs as
 its own step after each build, so a scoring problem never holds up the site. A build without `--archive`
@@ -265,6 +269,68 @@ writes a short file there saying it isn't recording. If the workflow couldn't fe
 it writes one saying the track record couldn't be updated this time. Self-hosted installs keep
 the same record in a local `forecast-archive/` folder and score it after each daily refresh. The scoring
 rules are in `wastewater/scoring.py`.
+
+**How sure each week's forecast is.** Under each week of the outlook, the site rates forecasts made that
+many weeks after the data, pooling every area in that country (national, regional and local areas and
+single treatment works), from the live track record (`site/js/confidence.js`). The page says it's across
+all areas in the country, as one treatment works can do better or worse than the pool. The rule was fixed
+before it was used:
+
+- **"Beats 'no change'"** when the 90% interval of the relative weighted interval score (resampling runs
+  of whole weeks) lies below 1 *and* the forecast got the level right more often than assuming no change;
+- **"Not rated yet"** until 8 weeks of forecasts have been checked;
+- **"Not clearly better"** otherwise. That covers forecasts about as good as no change, ones where it's
+  too soon to tell, and ones that did worse. In the replay below, 81 of 1,792 ratings (4.5%) went to a
+  cell whose interval lay wholly above 1 and that also got the level right less often than no change. No
+  cell in the 13 Dec 2026 record is worse on both counts.
+
+Opening a rating shows the numbers behind it: how often forecasts that far ahead got the level right
+against assuming no change, and how many outcomes in 100 landed inside the 90% range. Until the live
+record has 8 weeks for that country and horizon, those numbers come from the out-of-sample back-test
+(`by_country_horizon` in `index.json`), and the page says so. It also says why when the live record can't
+be used at all: this copy of the site doesn't keep one, or it couldn't be loaded or updated this time.
+Then there's no rating. With 8 to 25 weeks checked, the page says the rating and its numbers are still
+settling and can move a lot, as the live table does. Every number shown is a field of `index.json` or
+`track-record.json`, and `tests/js/site_numbers.mjs` works each one out again from those fields. The
+daily workflow also runs it on each build (`node tests/js/site_numbers.mjs site/data`) and flags a
+mismatch without holding up the deploy.
+
+Before ratings were shown, the rule was replayed over the two-year rolling back-test, refitted every 4
+weeks, as if the live record had started in late August 2024 or late August 2025 and run for a year. Of
+1,624 pairs of consecutive refits with a rating at both, 121 (7.5%) changed rating, against a limit of
+20% fixed in advance, so the ratings ship. The first refit with ratings was the least stable (18%
+changed). The live record is re-scored every day, and at weekly steps a rating changed about once in its
+first year on average. By the end of each simulated year about three in four ratings were "Beats 'no
+change'". Early "Beats 'no change'" ratings mostly held up: of each cell's first rating, made with 8 to
+11 weeks checked, 70 of 76 "Beats 'no change'" still said so at the end of the year, while 55 of 92 "Not
+clearly better" had become "Beats 'no change'". So early on, "Not clearly better" often just means it's
+too soon to tell.
+
+The interval resamples runs of h + 1 weeks without wrapping round the end. With only 8 to 10 weeks there
+are few distinct resamples, so an interval can end at, or even just miss, its own estimate. On the 13 Dec
+2026 record, resampling that wraps round would keep all 26 "Beats 'no change'" and add two more. It's the
+candidate for the next rule fixed in advance; the rule in use stays as it was fixed.
+
+When an area is rising, a note gives how far forecasts made during rises in that country came in low two
+weeks after the data, but only if the 90% interval of that bias lies below zero and it's at least 5%. It
+uses the live record once that has 8 weeks of such forecasts (`by_country_phase` in `track-record.json`),
+and the back-test before then (`rising` in each `by_country_horizon` row). In the record as re-scored on
+13 Dec 2026 (`by_phase`), COVID forecasts made while an area was rising came in about 12% low two weeks
+after the data, but the interval includes zero. Those made while it was steady came in about 16% low, and
+those made while it was falling about 33% low, both with intervals below zero, so the autumn's low
+forecasts weren't only a problem of rises. In the back-test year the opposite happened in places:
+Scotland's COVID forecasts made during rises came in about 15% high. The rule fixed in advance only
+covers forecasts that came in low, so the site shows no note for that.
+
+Single treatment works get a note when their country's treatment-works readings scatter around the trend
+at least 1.5 times as much as the median of the other countries' (`noise` in `index.json`, measured by
+each build over the last two years). In the 13 Dec 2026 build, Scotland's COVID treatment works scattered
+0.64 on the log scale (the median of 112), against 0.28 to 0.46 in New Zealand, Germany and the
+Netherlands: a ratio of 2.04. The Netherlands came closest to the line, at 1.49, so its note may come and
+go as the two-year window moves on; the daily workflow's check lists any ratio within 0.05 of the line. A
+separate check of Scotland's data found the same, and that each works is probably sampled about once a
+week. Scotland's national and health-board series were much less out of line, and its national forecast
+did about as well against no change as other countries' did.
 
 **Should I go?** `site/js/advisor.js` starts from the middle of the forecast for that week: the level it's
 as likely to come in above as below (its median). It adds the activity's exposure, and +1.25 if you or
@@ -286,12 +352,13 @@ it was too cautious.
 
 ```bash
 pytest       # adapters, preprocessing, models, archive, scoring, server, installer, build (about two minutes)
-npm test     # go/avoid logic and the track record display (node --test, no dependencies)
+npm test     # go/avoid logic, the track record display and the numbers next to each forecast (node --test, no dependencies)
+node tests/js/site_numbers.mjs site/data   # check every number next to the forecasts against a real build's JSON
 ```
 
 ```
 wastewater/   sources/ (one adapter per country) · preprocess · model · risk · build · archive · scoring · cli
-site/         index.html · styles.css · js/{app,chart,advisor,track,dates,format}.js
+site/         index.html · styles.css · js/{app,chart,advisor,track,confidence,notes,dates,format}.js
 tests/        pytest suite · js/ node tests
 install.sh    Linux installer and service manager
 .github/      CI, the daily build and deploy, and the forecast archive's gatekeeper script

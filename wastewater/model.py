@@ -42,6 +42,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from .preprocess import MIN_WINDOW, WINDOW_WEEKS, Prepared
+from .scoring import MIN_WEEKS, RISING_SLOPE, block_bootstrap_ci
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ LEVEL_CODES = {"national": 0, "region": 1, "local": 2, "site": 3}
 VIRUS_CODES = {"covid": 0, "flu": 1, "rsv": 2}
 CATEGORY_EDGES = ("thr20", "thr40", "thr60", "thr80")
 MID = QUANTILES.index(0.5)
+WEEK_ZERO = pd.Timestamp("1970-01-04")  # a Sunday: data weeks are counted in whole weeks from here
 
 OWN_FEATURES = ["d1", "d2", "d4", "d8", "accel", "raw_dev", "vol", "level", "lab"]
 NATIONAL_FEATURES = ["nat_d1", "nat_d2", "nat_d4"]
@@ -500,6 +502,7 @@ def evaluate(
                       "scoring it with the hold-out's own", pathogen)
         earlier, why_not = None, "the earlier choice failed"
     by_horizon = []
+    by_country_horizon: dict = {}
     for h, (test, actual, countries, raw) in held_out.items():
         chosen = earlier["by_horizon"].get(h) if earlier else None
         if chosen is not None:
@@ -529,6 +532,24 @@ def evaluate(
         published = _calibrated(pred, k50, k90)
         no_change = published - published[:, MID : MID + 1]
         wis, wis_none = _wis(published, actual), _wis(no_change, actual)
+        rising = test["d2"].to_numpy() / 2 >= RISING_SLOPE  # the site's own "rising" rule, at the forecast origin
+        weeks = (test["date"] - WEEK_ZERO).dt.days.to_numpy() // 7
+        for country in np.unique(countries):
+            rows = countries == country
+            by_country_horizon.setdefault(str(country), []).append(
+                {
+                    "horizon_weeks": h,
+                    "n": int(rows.sum()),
+                    "weeks": len(np.unique(weeks[rows])),
+                    "category_accuracy": round(float(np.mean((cat_true == cat_pred)[rows])), 3),
+                    "category_accuracy_no_change": round(float(np.mean((cat_true == cat_none)[rows])), 3),
+                    "coverage_90": round(_coverage(pred[rows], actual[rows], lo90, hi90, k90), 3),
+                    "relative_wis": round(float(wis[rows].mean() / wis_none[rows].mean()), 3) if wis_none[rows].mean() > 0 else None,
+                    "bias_log": round(float(np.mean(pred[rows, MID] - actual[rows])), 3),
+                    "rising": _bias_summary(weeks[rows & rising], pred[rows & rising, MID] - actual[rows & rising], h),
+                    "out_of_sample": chosen is not None,
+                }
+            )
         by_horizon.append(
             {
                 "horizon_weeks": h,
@@ -562,6 +583,9 @@ def evaluate(
         "holdout_weeks": holdout_weeks,
         "train_rows_holdout_model": model.n_train_rows,
         "by_horizon": by_horizon,
+        # The same back-test for each country, horizon by horizon (shown where a country's live
+        # record is too short), with the bias of forecasts made while the area was rising.
+        "by_country_horizon": by_country_horizon,
         "by_country": by_country,
         "fallback": {c: sorted(hs) for c, hs in settings.fallback.items()},
         "out_of_sample_choices": None if earlier is None else {
@@ -572,6 +596,21 @@ def evaluate(
         },
     }
     return metrics, settings
+
+
+def _bias_summary(weeks: np.ndarray, bias: np.ndarray, h: int) -> dict:
+    """Mean bias (median minus outcome, log scale) of some forecasts, with its 90% interval.
+
+    The interval resamples runs of h + 1 whole data weeks, as the live track
+    record does, and needs MIN_WEEKS data weeks.
+    """
+    n_weeks = len(np.unique(weeks))
+    out = {"n": len(bias), "weeks": n_weeks, "bias_log": round(float(np.mean(bias)), 3) if len(bias) else None,
+           "bias_ci90": None}
+    if n_weeks >= MIN_WEEKS:
+        ci = block_bootstrap_ci(weeks, bias, np.ones(len(bias)), block=h + 1)
+        out["bias_ci90"] = None if ci is None else [round(v, 3) for v in ci]
+    return out
 
 
 def _by_country(fallback_by_horizon: dict) -> dict:

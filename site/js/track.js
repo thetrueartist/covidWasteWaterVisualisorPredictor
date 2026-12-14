@@ -24,6 +24,10 @@ export const HORIZONS = [1, 2, 3, 4, 5, 6];
 export const MIN_WEEKS = 8; // fewer checked weeks than this: no numbers yet
 export const ESTABLISHED_WEEKS = 26; // a headline only from here on
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}Z$/;
+// Biases are on the log scale; the scorer never writes anything beyond this.
+const MAX_LOG = 100;
+// The area's trend when a forecast was made, as the scorer groups them.
+export const PHASES = ["rising", "steady", "falling"];
 
 // Why some forecasts weren't checked, as the page says it ("not settled yet" is reported separately).
 export const REASONS = {
@@ -49,6 +53,10 @@ const share = (x) => {
   return v != null && v >= 0 && v <= 1 ? v : null;
 };
 const count = (x) => (Number.isSafeInteger(x) && x >= 0 ? x : 0);
+const bounded = (x, lo, hi) => {
+  const v = finite(x);
+  return v != null && v >= lo && v <= hi ? v : null;
+};
 
 function interval(x, lo, hi) {
   if (!Array.isArray(x) || x.length !== 2) return null;
@@ -77,6 +85,9 @@ export function cleanRow(r) {
     coverage90: share(own(r, "coverage_90")),
     relativeWis: finite(own(r, "relative_wis")),
     gainCI: interval(own(r, "right_level_gain_ci90"), -1, 1),
+    relativeWisCI: interval(own(r, "relative_wis_ci90"), 0, Infinity),
+    bias: bounded(own(r, "bias"), -MAX_LOG, MAX_LOG),
+    biasCI: interval(own(r, "bias_ci90"), -MAX_LOG, MAX_LOG),
   };
 }
 
@@ -110,17 +121,22 @@ export function parseTrackRecord(data) {
     if (!entry || typeof entry !== "object") continue;
     if (own(entry, "available") === false) {
       // the scorer couldn't summarise this virus this time
-      viruses[v] = { issues: count(own(entry, "issues")), unavailable: true, rows: [], countries: {}, unscored: {} };
+      viruses[v] = { issues: count(own(entry, "issues")), unavailable: true, rows: [], countries: {}, phases: {}, unscored: {} };
       continue;
     }
     const countries = {};
+    const phases = {}; // country -> phase -> rows
     for (const c of COUNTRIES) {
       const rows = cleanRows(own(own(entry, "by_country"), c));
       if (rows.length) countries[c] = rows;
+      for (const phase of PHASES) {
+        const phaseRows = cleanRows(own(own(own(entry, "by_country_phase"), c), phase));
+        if (phaseRows.length) (phases[c] ??= {})[phase] = phaseRows;
+      }
     }
     const unscored = {};
     for (const reason of [...Object.keys(REASONS), WAITING]) unscored[reason] = count(own(own(entry, "unscored"), reason));
-    viruses[v] = { issues: count(own(entry, "issues")), rows: cleanRows(own(entry, "by_horizon")), countries, unscored };
+    viruses[v] = { issues: count(own(entry, "issues")), rows: cleanRows(own(entry, "by_horizon")), countries, phases, unscored };
   }
   const gaps = (Array.isArray(own(data, "gaps")) ? data.gaps : [])
     .filter((g) => VIRUSES.includes(own(g, "virus")) && COUNTRIES.includes(own(g, "country")) && TIMESTAMP.test(own(g, "newest") ?? ""))

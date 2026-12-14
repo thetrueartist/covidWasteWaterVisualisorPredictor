@@ -157,6 +157,39 @@ def test_scoring_has_its_own_time_limit_and_never_stops_the_deploy():
     assert score["id"] == "score" and score["continue-on-error"] == "true" and int(score["timeout-minutes"]) <= 15
 
 
+def run_numbers_check(tmp_path, files: dict, env_extra: dict | None = None):
+    """The build job's check of the numbers next to the forecasts, on a made-up site/data."""
+    (tmp_path / "site/data").mkdir(parents=True)
+    for name, data in files.items():
+        (tmp_path / "site/data" / name).write_text(json.dumps(data))
+    (tmp_path / "tests").symlink_to(ROOT / "tests")  # the check imports the site's own code from there
+    run = step("Check the numbers next to the forecasts")["run"]
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", run], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+                          env={"PATH": "/usr/bin:/bin:" + str(Path(shutil.which("node")).parent), **(env_extra or {})})
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_numbers_next_to_the_forecasts_are_checked_on_each_build_without_stopping_the_deploy(tmp_path):
+    check = step("Check the numbers next to the forecasts")
+    assert check["continue-on-error"] == "true" and int(check["timeout-minutes"]) <= 5
+    assert "node tests/js/site_numbers.mjs site/data" in check["run"]
+    # after the track record is final (scored, or noted as not updated), before the site is uploaded
+    names = [re.search(r"name: (.*)$", lines[0]).group(1) if "name: " in lines[0] else "" for lines in steps()]
+    assert names.index("Note that the track record couldn't be updated") < names.index("Check the numbers next to the forecasts")
+    assert names.index("Check the numbers next to the forecasts") < names.index("Collect new forecast files")
+    index = {"countries": [{"id": "netherlands", "name": "Netherlands", "viruses": {"covid": {"noise": {"site_ratio": 1.49}}}}],
+             "models": {"covid": {"by_country_horizon": {}}}}
+    ok = run_numbers_check(tmp_path / "ok", {"index.json": index, "track-record.json": {"schema": 1, "recording": False}},
+                           {"GITHUB_ACTIONS": "true"})
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "6 cells and 0 areas checked; 0 problems" in ok.stdout
+    # a ratio near the line where the treatment-works note starts is listed, as that note may come and go
+    assert "::notice title=Noise note near its line::netherlands covid: treatment-works noise ratio 1.49" in ok.stdout
+    # a check that can't run (here: no track record) is flagged on the run, and the step fails on its own
+    bad = run_numbers_check(tmp_path / "bad", {"index.json": index})
+    assert bad.returncode != 0 and "::warning title=Numbers next to the forecasts::" in bad.stdout
+
+
 @pytest.mark.parametrize("ok,reason", [("true", "score"), ("false", "fetch")])
 def test_a_track_record_that_couldnt_be_made_says_so(tmp_path, ok, reason):
     """A failed fetch (the build then writes "not recording") or a failed score (no file at all)

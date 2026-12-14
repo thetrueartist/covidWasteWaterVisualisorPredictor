@@ -46,3 +46,46 @@ def test_the_site_explains_the_advice_level():
     html = (ROOT / "site/index.html").read_text()
     assert "the level it's as likely to come in above as below" in html
     assert "ADVICE_QUANTILE = 0.5" in (ROOT / "site/js/advisor.js").read_text()
+
+
+def test_each_forecast_week_gets_its_own_horizons_track_record():
+    """app.js has no unit tests, so pin the wiring of site/js/confidence.js: each week's box is keyed by
+    that forecast's own horizon, filled from the live record (or the back-test) for the country and
+    virus shown, and the notes go where they belong."""
+    app = (ROOT / "site/js/app.js").read_text()
+    html = (ROOT / "site/index.html").read_text()
+    assert 'h("div", { class: "week-check", dataset: { h: String(f.h) }, hidden: true })' in app
+    assert "weekCheck(record, model, state.countryId, state.virus, Number(box.dataset.h))" in app
+    assert "const model = own(state.index.models, state.virus);" in app
+    assert "risingNote(record, model, state.countryId, state.virus, r, countryMeta(state.countryId)?.name" in app
+    assert "const noisy = noisyNote(meta, r, countryMeta(state.countryId).name);" in app
+    assert 'id="weeks-note"' in html
+    conf = (ROOT / "site/js/confidence.js").read_text()
+    readme = " ".join((ROOT / "README.md").read_text().split())  # as read, whatever the line breaks
+    assert "export const NOISY_SITES = 1.5;" in conf and "at least 1.5 times as noisy" in html
+    assert "export const LOW_NOTE_H = 2;" in conf and "two weeks after the data" in html
+    assert "MIN_WEEKS" in conf and "Until 8 weeks of forecasts have been checked" in html
+    track = (ROOT / "site/js/track.js").read_text()
+    assert "export const ESTABLISHED_WEEKS = 26;" in track and "check.row.weeks < ESTABLISHED_WEEKS" in conf
+    assert "With 8 to 25 weeks checked, the page says the rating and its numbers are" in readme
+    # the near-line check in site_numbers.mjs uses the same line as the note
+    assert "const NOISY_SITES = 1.5;" in (ROOT / "tests/js/site_numbers.mjs").read_text()
+
+
+def test_how_this_works_and_the_readme_use_the_ratings_the_page_shows():
+    """Each rating's words, as confidence.js shows them, are the ones "How this works" and the README
+    explain; the old wording, which claimed "about as good" for forecasts that may have done worse,
+    is gone. The ratings and lines pool every area in the country, and the page says so."""
+    conf = (ROOT / "site/js/confidence.js").read_text()
+    html = " ".join((ROOT / "site/index.html").read_text().split())
+    readme = " ".join((ROOT / "README.md").read_text().split())
+    block = re.search(r"export const RATINGS = \{(.*?)\};", conf, re.DOTALL).group(1)
+    ratings = dict(re.findall(r'(\w+): "([^"]+)"', block))
+    assert set(ratings) == {"beats", "same", "waiting"}
+    for text in ratings.values():
+        assert f'"{text}"' in html and f'"{text}"' in readme
+    for text in (html, readme, conf):
+        assert "About as good as 'no change'" not in text and "Not enough checked forecasts yet" not in text
+        assert "with 90% confidence" not in text and "monthly refits" not in text
+    assert "across all areas in the country" in html and "across the country, against assuming no change" in html
+    assert "across all areas in this country" in conf

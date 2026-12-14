@@ -10,6 +10,7 @@ import {
   planWeeks,
 } from "./advisor.js";
 import { drawChart, fillTable } from "./chart.js";
+import { noisyNote, risingNote, weekCheck } from "./confidence.js";
 import { daysBetween, parseISO, startOfToday, toISO, weekEnding } from "./dates.js";
 import { formatDate, formatDateTime, formatPct, formatSignedPct, formatValue } from "./format.js";
 import { noEstimateText, noForecastWhy, plannerNoForecast, showGeneralAdvice, staleWarning } from "./notes.js";
@@ -411,6 +412,8 @@ function renderVerdict(r, weeks) {
   if (meta.signal.kind === "lab tests") {
     notes.push(`Based on laboratory tests, not wastewater: ${countryMeta(state.countryId).name} doesn't publish ${inText(state.virus)} wastewater data.`);
   }
+  const noisy = noisyNote(meta, r, countryMeta(state.countryId).name);
+  if (noisy) notes.push(noisy);
   const note = $("virus-note");
   note.hidden = notes.length === 0;
   note.textContent = notes.join(" ");
@@ -489,6 +492,9 @@ function probBar(probs) {
 
 function renderWeeks(r) {
   const list = $("weeks");
+  const note = $("weeks-note");
+  note.hidden = true;
+  note.textContent = "";
   if (!r.forecast.length) {
     setChildren(list, h("li", { class: "week" }, `No forecast for this area: ${noForecastWhy(r)}.`));
     return;
@@ -513,13 +519,40 @@ function renderWeeks(r) {
         h("p", { class: "week-odds" }, h("strong", {}, formatPct(lowOrBelow)), " chance of low or very low"),
         past ? h("span", { class: "week-tag week-tag-muted" }, "Not reported yet") : null,
         i === bestIdx ? h("span", { class: "week-tag" }, "Lowest ahead") : null,
+        h("div", { class: "week-check", dataset: { h: String(f.h) }, hidden: true }),
       );
     }),
   );
+  // How forecasts this far ahead have done: from the live track record, once it has loaded.
+  const virus = state.virus;
+  loadTrackRecord()
+    .catch(() => null)
+    .then((record) => {
+      if (state.region === r && state.virus === virus) fillChecks(r, record);
+    });
   setChildren(
     $("level-key"),
     ...LEVEL_IDS.map((id, k) => h("li", {}, h("span", { class: "swatch", style: { background: `var(--lvl-${k + 1})` } }), own(state.labels, id))),
   );
+}
+
+/** Each week's rating and track record, and the note for a rising area. */
+function fillChecks(r, record) {
+  const model = own(state.index.models, state.virus);
+  for (const box of $("weeks").querySelectorAll(".week-check")) {
+    const { ratingText, rating, lines } = weekCheck(record, model, state.countryId, state.virus, Number(box.dataset.h));
+    if (!ratingText && !lines.length) continue;
+    const label = h("span", { class: "rating", dataset: { rating: rating ?? "none" } }, ratingText ?? "How we've done");
+    setChildren(
+      box,
+      lines.length ? h("details", {}, h("summary", {}, label), ...lines.map((t) => h("p", {}, t))) : h("p", {}, label),
+    );
+    box.hidden = false;
+  }
+  const rising = risingNote(record, model, state.countryId, state.virus, r, countryMeta(state.countryId)?.name ?? "");
+  const note = $("weeks-note");
+  note.textContent = rising ?? "";
+  note.hidden = !rising;
 }
 
 let chartFrame = 0;
