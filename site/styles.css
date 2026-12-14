@@ -1,6 +1,8 @@
 /* Layout: sticky place bar over a reading desk. The verdict leads; the outlook
    and chart sit beside the activity planner; area table and method follow.
    One column under 960px. */
+/* Colour tokens. tests/js/contrast.test.mjs checks every text and control colour against the
+   backgrounds it sits on, in both themes (WCAG AA: 4.5:1 text, 3:1 controls and focus ring). */
 :root {
   --bg: #f3f4f1;
   --surface: #fcfcfb;
@@ -8,9 +10,10 @@
   --ink: #0b0b0b;
   --ink-2: #52514e;
   --ink-3: #6b6a65;
-  --muted: #898781;
+  --muted: #75736d;
   --line: #e1e0d9;
   --axis: #c3c2b7;
+  --control: #898781; /* form-field borders and the switch's off track */
   --border: rgba(11, 11, 11, 0.1);
   --shadow: 0 1px 2px rgba(11, 11, 11, 0.06);
 
@@ -22,7 +25,7 @@
   /* Level ramp: one hue, light to dark = more virus (validated ordinal). */
   --lvl-1: #86b6ef;
   --lvl-2: #5598e7;
-  --lvl-3: #2a78d6;
+  --lvl-3: #2675d2;
   --lvl-4: #1c5cab;
   --lvl-5: #104281;
   --lvl-ink-1: #0b0b0b;
@@ -41,6 +44,7 @@
   --focus: #2a78d6;
   --selected: #0b0b0b;
   --selected-ink: #ffffff;
+  --selected-ink-2: #cecece;
 
   --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --font-body: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -69,6 +73,7 @@
     --muted: #898781;
     --line: #2c2c2a;
     --axis: #383835;
+    --control: #75746e;
     --border: rgba(255, 255, 255, 0.1);
     --shadow: none;
     --series: #3987e5;
@@ -88,6 +93,7 @@
     --focus: #6da7ec;
     --selected: #ffffff;
     --selected-ink: #0b0b0b;
+    --selected-ink-2: #3c3c3c;
   }
 }
 
@@ -102,6 +108,7 @@
   --muted: #898781;
   --line: #2c2c2a;
   --axis: #383835;
+  --control: #75746e;
   --border: rgba(255, 255, 255, 0.1);
   --shadow: none;
   --series: #3987e5;
@@ -121,6 +128,7 @@
   --focus: #6da7ec;
   --selected: #ffffff;
   --selected-ink: #0b0b0b;
+  --selected-ink-2: #3c3c3c;
 }
 
 *,
@@ -252,9 +260,14 @@ select {
   max-width: 100%;
   height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control);
   border-radius: var(--radius-sm);
   background: var(--surface);
+}
+
+.picker input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
 }
 
 .picker-area {
@@ -663,7 +676,11 @@ select {
   font-family: var(--font-data);
   font-size: 0.6875rem;
   font-weight: 400;
-  opacity: 0.8;
+  color: var(--ink-3);
+}
+
+.segmented button[aria-pressed="true"] small {
+  color: var(--selected-ink-2);
 }
 
 /* ---------- chart ---------- */
@@ -879,8 +896,7 @@ th.num {
 }
 
 .activity input:checked + label small {
-  color: inherit;
-  opacity: 0.8;
+  color: var(--selected-ink-2);
 }
 
 .activity input:focus-visible + label {
@@ -910,7 +926,7 @@ th.num {
   width: 36px;
   height: 20px;
   border-radius: 999px;
-  background: var(--axis);
+  background: var(--control);
   position: relative;
   transition: background 0.15s;
 }
@@ -1119,11 +1135,11 @@ th.num {
   cursor: pointer;
 }
 
-.areas th button[aria-sort]::after {
+.areas th[aria-sort] button::after {
   content: " ↓";
 }
 
-.areas th button[aria-sort="ascending"]::after {
+.areas th[aria-sort="ascending"] button::after {
   content: " ↑";
 }
 

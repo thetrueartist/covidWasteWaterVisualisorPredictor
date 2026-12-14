@@ -19,7 +19,7 @@ cached downloads, which is handy while working on the model or the site.
 
 ```bash
 pytest          # Python: adapters, preprocessing, models, downloads, archive, scoring, server, installer, build
-npm test        # front-end go/avoid logic and track record display (plain node, no dependencies)
+npm test        # front-end go/avoid logic, track record display and colour contrast (plain node, no dependencies)
 ```
 
 The gatekeeper tests need `bash`, `gzip` and `jq`. CI runs both on every push.

@@ -83,7 +83,7 @@
         <div class="chart-wrap" id="chart"></div>
         <details class="table-view">
           <summary>Show the numbers</summary>
-          <div class="table-scroll"><table id="data-table"></table></div>
+          <div class="table-scroll" tabindex="0" role="group" aria-labelledby="chart-heading"><table id="data-table"></table></div>
         </details>
       </section>
     </div>
@@ -152,12 +152,12 @@
       </div>
     </div>
     <div class="distribution" id="distribution"></div>
-    <div class="table-scroll">
+    <div class="table-scroll" tabindex="0" role="group" aria-labelledby="areas-heading">
       <table class="areas" id="areas-table">
         <thead>
           <tr>
             <th scope="col"><button type="button" data-sort="name">Area</button></th>
-            <th scope="col"><button type="button" data-sort="index" aria-sort="descending">Level now</button></th>
+            <th scope="col" aria-sort="descending"><button type="button" data-sort="index">Level now</button></th>
             <th scope="col" class="num"><button type="button" data-sort="trend">Trend / week</button></th>
             <th scope="col"><button type="button" data-sort="outlook">Next week</button></th>
           </tr>
@@ -191,15 +191,15 @@
       </div>
       <div>
         <h3 id="metrics-heading">Back-test on the last year</h3>
-        <div class="table-scroll"><table class="metrics" id="metrics-table"></table></div>
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="metrics-heading"><table class="metrics" id="metrics-table"></table></div>
         <p class="fine" id="metrics-note"></p>
         <h3 id="live-heading">Live track record</h3>
         <p class="fine" id="live-intro">Loading the live track record…</p>
-        <div class="table-scroll"><table class="metrics live" id="live-table" hidden></table></div>
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="live-heading" hidden><table class="metrics live" id="live-table" hidden></table></div>
         <div class="live-notes" id="live-notes"></div>
         <div id="live-country" hidden>
           <h4 class="sub-heading" id="live-country-heading"></h4>
-          <div class="table-scroll"><table class="metrics live" id="live-country-table"></table></div>
+          <div class="table-scroll" tabindex="0" role="region" aria-labelledby="live-country-heading"><table class="metrics live" id="live-country-table"></table></div>
         </div>
         <h3>Data source</h3>
         <p class="source" id="source"></p>

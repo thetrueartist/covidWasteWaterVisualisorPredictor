@@ -892,9 +892,11 @@ function fillAreaRows() {
   }
   if (!rows.length) trs.push(h("tr", {}, h("td", { colspan: "4", class: "more-rows" }, "No areas match that search.")));
   setChildren(tbody, ...trs);
+  // aria-sort belongs on the column header, not on the button inside it
   for (const b of $("areas-table").querySelectorAll("th button")) {
-    if (b.dataset.sort === key) b.setAttribute("aria-sort", dir < 0 ? "descending" : "ascending");
-    else b.removeAttribute("aria-sort");
+    const th = b.closest("th");
+    if (b.dataset.sort === key) th.setAttribute("aria-sort", dir < 0 ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
   }
   markCurrentRow();
 }
@@ -1041,9 +1043,10 @@ function drawTrackRecord(record) {
   $("live-heading").textContent = `${label}: live track record`;
   $("live-intro").textContent = introText(record, state.virus, inText(state.virus));
   const table = $("live-table");
+  const scroller = table.parentElement; // focusable, so it goes with its table
   const v = record?.state === "ok" ? own(record.viruses, state.virus) : undefined;
   if (!v || !v.issues || v.unavailable) {
-    table.hidden = true;
+    table.hidden = scroller.hidden = true;
     // Recording, but not shown this time: the saved forecasts are still there to see.
     setChildren($("live-notes"), record?.state === "unavailable" || v?.unavailable ? archiveLink() : null);
     $("live-country").hidden = true;
@@ -1051,7 +1054,7 @@ function drawTrackRecord(record) {
   }
   const rows = horizonRows(record, state.virus);
   liveTable(table, rows);
-  table.hidden = false;
+  table.hidden = scroller.hidden = false;
 
   const notes = [
     ...statusNotes(rows, record.since, state.today),
